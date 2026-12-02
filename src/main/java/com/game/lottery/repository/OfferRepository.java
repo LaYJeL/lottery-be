@@ -3,10 +3,12 @@ package com.game.lottery.repository;
 import com.game.lottery.model.Offer;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
+import java.util.Optional;
 import java.util.UUID;
 
 public interface OfferRepository extends JpaRepository<Offer, UUID> {
@@ -31,5 +33,17 @@ public interface OfferRepository extends JpaRepository<Offer, UUID> {
 
     boolean existsByNetworkIdAndExternalId(UUID networkId, String externalId);
 
+    /** Admin list of one network's offers, network fetched in the same query (no N+1). */
+    @EntityGraph(attributePaths = "network")
     Page<Offer> findByNetworkId(UUID networkId, Pageable pageable);
+
+    /** Admin list of all offers, network fetched in the same query (no N+1). */
+    @EntityGraph(attributePaths = "network")
+    @Query(value = "select o from Offer o", countQuery = "select count(o) from Offer o")
+    Page<Offer> findAllWithNetwork(Pageable pageable);
+
+    /** One offer with its network (click creation, admin update). */
+    @EntityGraph(attributePaths = "network")
+    @Query("select o from Offer o where o.id = :id")
+    Optional<Offer> findWithNetworkById(@Param("id") UUID id);
 }
