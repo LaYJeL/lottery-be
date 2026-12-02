@@ -23,3 +23,15 @@ code. The API contract is unchanged by every item below.
 * 2026-12-02 — Not verifiable in this environment: a fresh `docker-compose up` Keycloak import (keys and
   `lottery-backend` secret generated, admin from the users file). Ops must still rotate keys/secret/admin in every
   non-local realm (go-live checklist).
+* 2026-12-02 — `RoleSecurityTest` had a second root cause besides the missing `CorsConfig`: Boot's
+  `TestTypeExcludeFilter` skips nested classes of test classes during component scanning, so its nested
+  `TestController` was never registered (404). Slice tests with nested probe controllers now `@Import` them explicitly.
+  `@ControllerSliceTest` exposes `value`/`controllers` as aliases of `@WebMvcTest#controllers`.
+* 2026-12-02 — `ClockConfig` and `SecurityProperties` (`app.security`) were pulled forward from BE-1 item 7 / section 10
+  because `ReauthGuard` needs them. `ReauthGuard` treats an unparseable `auth_time` like a missing one (fail closed).
+* 2026-12-02 — `GlobalExceptionHandler`: the existing `MethodArgumentNotValidException` handler now keys class-level
+  `ObjectError`s by object name instead of failing with a `ClassCastException` (field-error message format unchanged).
+  For 5xx `ApiException`s the client message is the existing generic text and details go to the ERROR log.
+  `HttpRequestMethodNotSupportedException` responses also carry an `Allow` header. Spring Security's URL-rule denials
+  (filter level) keep Spring's default empty 401/403 bodies; the JSON `FORBIDDEN`/`UNAUTHORIZED` bodies apply to
+  exceptions raised inside handler invocation (method security).

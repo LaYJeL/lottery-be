@@ -6,6 +6,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.security.config.Customizer;
+import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
@@ -18,6 +19,7 @@ import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 
 @Configuration
 @EnableWebSecurity
+@EnableMethodSecurity
 @RequiredArgsConstructor
 public class SecurityConfig {
 
@@ -30,8 +32,12 @@ public class SecurityConfig {
                 .cors(Customizer.withDefaults())
                 .csrf(AbstractHttpConfigurer::disable)
                 .authorizeHttpRequests(auth -> auth
-                        .requestMatchers("/api/public/**", "/api/v1/health", "/swagger-ui/**", "/v3/api-docs/**")
+                        // springdoc is disabled unless SWAGGER_ENABLED=true, so the docs paths 404 outside local
+                        .requestMatchers("/api/public/**", "/api/v1/health", "/actuator/health",
+                                "/actuator/health/**", "/swagger-ui/**", "/v3/api-docs/**")
                         .permitAll()
+                        // Second, independent layer next to the class-level @PreAuthorize on admin controllers
+                        .requestMatchers("/api/v1/admin/**").hasRole("ADMIN")
                         .anyRequest().authenticated())
                 .oauth2ResourceServer(
                         oauth2 -> oauth2.jwt(jwt -> jwt.jwtAuthenticationConverter(jwtAuthenticationConverter())))
@@ -54,6 +60,7 @@ public class SecurityConfig {
         configuration.setAllowedOrigins(corsConfig.getAllowedOrigins());
         configuration.setAllowedMethods(corsConfig.getAllowedMethods());
         configuration.setAllowedHeaders(corsConfig.getAllowedHeaders());
+        configuration.setExposedHeaders(corsConfig.getExposedHeaders());
         configuration.setAllowCredentials(corsConfig.isAllowCredentials());
 
         UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
