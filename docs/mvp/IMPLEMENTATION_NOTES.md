@@ -52,3 +52,10 @@ code. The API contract is unchanged by every item below.
   deterministic (the first claim holds its transaction open until `pg_stat_activity` shows the second claim waiting on
   a lock) and proves the shared task row is not locked (user B's claim completes while user A's claim transaction is
   still open; with a `join fetch` lock query it fails with a lock timeout — checked by mutation).
+* 2026-12-02 — Status after BE-1a: full suite 128 tests, 7 failing — exactly the pre-existing baseline failures
+  (`CompetitionEntryApprovalTest` ×4: seed uses `COMPLETED`; `UserFlowIntegrationTest` ×2 (both packages) and
+  `UserProvisioningCacheTest` ×1: no DB on `localhost:5434`). `RoleSecurityTest` is fixed (3/3). Remaining BE-1 work
+  (items 6–10): Liquibase 018–027 + entities/repositories/enums, `SchedulingConfig`, `WebPagingConfig`, `PgErrors`,
+  `AdminAuditService` + audit-log endpoint, rate-limit infrastructure + `RateLimitProperties` and the other section-10
+  properties classes, phone verification hardening / country (4.8, 4.9), ledger core and `PointsController`, and
+  their tests (`LedgerSchemaIT`, `LedgerConcurrencyIT`, `PhoneVerificationIT`, `ForwardedHeaderSpoofIT`, ...).

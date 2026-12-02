@@ -32,14 +32,24 @@
 - Java 21+
 - Docker & Docker Compose
 
+### Local configuration
+Secrets are never committed; `application.yml` reads them from environment variables with empty defaults.
+1.  Copy `.env.example` to `.env` (git-ignored) and fill in local values.
+2.  `keycloak/import/lottery-realm.json` is a structure-only template: Keycloak generates signing keys and the
+    `lottery-backend` client secret on the first import. Copy the generated secret from the Keycloak admin console
+    (Clients → lottery-backend → Credentials) into `KEYCLOAK_CREDENTIALS_SECRET`.
+3.  Optional local admin user: copy `keycloak/lottery-users-0.json.example` to `keycloak/import/lottery-users-0.json`
+    (git-ignored) before the first `docker-compose up`; change the temporary password on first login.
+4.  Swagger UI is disabled unless `SWAGGER_ENABLED=true` (set automatically by docker-compose for local use).
+
 ### Running the Application
 1.  Start the infrastructure (PostgreSQL, Keycloak, etc.):
     ```bash
     docker-compose up -d
     ```
-2.  Build and run the application:
+2.  Build and run the application (outside compose, with the local profile):
     ```bash
-    ./gradlew bootRun
+    SPRING_PROFILES_ACTIVE=local SPRING_DATASOURCE_PASSWORD=<db password> ./gradlew bootRun
     ```
 
 ### Running Tests
