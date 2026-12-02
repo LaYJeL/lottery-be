@@ -1,0 +1,244 @@
+package com.game.lottery.integration;
+
+import com.game.lottery.service.SmsService;
+import com.game.lottery.support.IntegrationTestBase;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Import;
+import org.springframework.context.annotation.Primary;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.web.servlet.ResultActions;
+
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+/**
+ * Spec 4.8 / 12.3: OTP phone verification end to end with a capturing SMS stub, plus the admin override (4.8 step 6).
+ */
+@Import(PhoneVerificationIT.CapturingSmsConfiguration.class)
+class PhoneVerificationIT extends IntegrationTestBase {
+
+    private static final String SEND = "/api/v1/users/me/verification/phone/send";
+    private static final String CONFIRM = "/api/v1/users/me/verification/phone/confirm";
+
+    @Autowired
+    private CapturingSmsService sms;
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
+
+    private String phone;
+
+    @BeforeEach
+    void setUp() {
+        phone = randomPhone();
+    }
+
+    @Test
+    void send_shouldStoreCodeBoundToE164Number_whenProfileHasPhone() throws Exception {
+        UUID user = UUID.randomUUID();
+        setPhone(user, nationalFormat(phone));
+
+        send(user).andExpect(status().isOk());
+
+        Map<String, Object> row = jdbcTemplate.queryForMap("""
+                SELECT phone_e164, consumed_at, attempts FROM lottery.verification_codes
+                WHERE user_id = ? AND type = 'PHONE_VERIFY' ORDER BY created_at DESC LIMIT 1""", user);
+        assertThat(row.get("phone_e164")).isEqualTo(phone);
+        assertThat(row.get("consumed_at")).isNull();
+        assertThat(sms.lastCodeFor(phone)).matches("\\d{6}");
+    }
+
+    @Test
+    void confirm_shouldVerifyAndBindNumber_whenCodeMatches() throws Exception {
+        UUID user = UUID.randomUUID();
+        setPhone(user, phone);
+        send(user).andExpect(status().isOk());
+
+        confirm(user, sms.lastCodeFor(phone)).andExpect(status().isOk());
+
+        assertThat(phoneVerified(user)).isTrue();
+        assertThat(jdbcTemplate.queryForObject("""
+                SELECT method FROM lottery.phone_verifications WHERE phone_e164 = ? AND released_at IS NULL""",
+                String.class, phone)).isEqualTo("OTP");
+    }
+
+    @Test
+    void confirm_shouldReject_whenPhoneChangedAfterSending() throws Exception {
+        UUID user = UUID.randomUUID();
+        setPhone(user, phone);
+        send(user).andExpect(status().isOk());
+        String code = sms.lastCodeFor(phone);
+
+        setPhone(user, randomPhone());
+
+        confirm(user, code)
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("VERIFICATION_CODE_INVALID"));
+        assertThat(phoneVerified(user)).isFalse();
+    }
+
+    @Test
+    void secondUser_shouldGet409_whenNumberAlreadyVerifiedByAnotherAccount() throws Exception {
+        UUID first = UUID.randomUUID();
+        UUID second = UUID.randomUUID();
+        setPhone(first, phone);
+        setPhone(second, phone);
+        // The second user's code is sent before the first user verifies the number ...
+        send(second).andExpect(status().isOk());
+        String secondCode = sms.lastCodeFor(phone);
+        send(first).andExpect(status().isOk());
+        confirm(first, sms.lastCodeFor(phone)).andExpect(status().isOk());
+
+        // ... so it is refused at confirm, and any new send is refused too
+        confirm(second, secondCode)
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error").value("PHONE_ALREADY_IN_USE"));
+        send(second)
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error").value("PHONE_ALREADY_IN_USE"));
+        assertThat(phoneVerified(second)).isFalse();
+    }
+
+    @Test
+    void send_shouldReturn429WithRetryAfter_whenFourthSendWithinAnHour() throws Exception {
+        UUID user = UUID.randomUUID();
+        setPhone(user, phone);
+        for (int i = 0; i < 3; i++) {
+            send(user).andExpect(status().isOk());
+        }
+
+        send(user)
+                .andExpect(status().isTooManyRequests())
+                .andExpect(header().exists(HttpHeaders.RETRY_AFTER))
+                .andExpect(jsonPath("$.error").value("RATE_LIMITED"));
+        // Earlier codes are superseded, not deleted
+        assertThat(jdbcTemplate.queryForObject("""
+                SELECT count(*) FROM lottery.verification_codes
+                WHERE user_id = ? AND type = 'PHONE_VERIFY' AND consumed_at IS NOT NULL""", Long.class, user))
+                .isEqualTo(2);
+    }
+
+    @Test
+    void adminOverride_shouldBindAndReleaseNumberWithAuditTrail_whenAdminDecides() throws Exception {
+        UUID user = UUID.randomUUID();
+        UUID admin = UUID.randomUUID();
+        setPhone(user, phone);
+
+        override(admin, user, true, "called the number")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.phoneVerified").value(true))
+                .andExpect(jsonPath("$.phone").value(phone.substring(0, 4) + "*****" + phone.substring(11)));
+        assertThat(phoneVerified(user)).isTrue();
+        assertThat(jdbcTemplate.queryForObject("""
+                SELECT verified_by FROM lottery.phone_verifications
+                WHERE phone_e164 = ? AND released_at IS NULL AND method = 'ADMIN'""", UUID.class, phone))
+                .isEqualTo(admin);
+
+        override(admin, user, false, "fraud review").andExpect(status().isOk());
+        assertThat(phoneVerified(user)).isFalse();
+        assertThat(jdbcTemplate.queryForObject("""
+                SELECT count(*) FROM lottery.phone_verifications WHERE phone_e164 = ? AND released_at IS NULL""",
+                Long.class, phone)).isZero();
+        assertThat(jdbcTemplate.queryForList("""
+                SELECT reason FROM lottery.admin_audit_log
+                WHERE action = 'PHONE_VERIFICATION_OVERRIDE' AND entity_type = 'USER' AND entity_id = ?
+                  AND actor_id = ? ORDER BY created_at""", String.class, user, admin))
+                .containsExactly("called the number", "fraud review");
+    }
+
+    @Test
+    void adminOverride_shouldReturn403_whenAdminTargetsThemselves() throws Exception {
+        UUID admin = UUID.randomUUID();
+        setPhone(admin, phone);
+
+        override(admin, admin, true, "self")
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.error").value("SELF_ACTION_FORBIDDEN"));
+    }
+
+    // ---------------------------------------------------------------------------------------------------------
+
+    private void setPhone(UUID user, String phoneNumber) throws Exception {
+        mockMvc.perform(put("/api/v1/users/me").with(userJwt(user))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"phoneNumber\":\"" + phoneNumber + "\"}"))
+                .andExpect(status().isOk());
+    }
+
+    private ResultActions send(UUID user) throws Exception {
+        return mockMvc.perform(post(SEND).with(userJwt(user)));
+    }
+
+    private ResultActions confirm(UUID user, String code) throws Exception {
+        return mockMvc.perform(post(CONFIRM).with(userJwt(user))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"code\":\"" + code + "\"}"));
+    }
+
+    private ResultActions override(UUID admin, UUID user, boolean verified, String reason) throws Exception {
+        return mockMvc.perform(put("/api/v1/admin/users/" + user + "/phone-verification").with(adminJwt(admin))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"verified\":" + verified + ",\"reason\":\"" + reason + "\"}"));
+    }
+
+    private boolean phoneVerified(UUID user) {
+        return Boolean.TRUE.equals(jdbcTemplate.queryForObject(
+                "SELECT phone_verified FROM lottery.user_onboardings WHERE user_id = ?", Boolean.class, user));
+    }
+
+    /** A random Ukrainian mobile number in E.164 ({@code +38050XXXXXXX}); unique per test. */
+    private static String randomPhone() {
+        return "+38050" + ThreadLocalRandom.current().nextInt(1_000_000, 10_000_000);
+    }
+
+    /** {@code +380501234567} as typed by a user: {@code 050 123 45 67}. */
+    private static String nationalFormat(String e164) {
+        String national = "0" + e164.substring(4);
+        return national.substring(0, 3) + " " + national.substring(3, 6) + " " + national.substring(6, 8) + " "
+                + national.substring(8);
+    }
+
+    /** Records the last OTP sent to each number; replaces the real (disabled) SMS sender. */
+    static class CapturingSmsService implements SmsService {
+
+        private static final Pattern CODE = Pattern.compile("(\\d{6})");
+        private final Map<String, String> lastCodes = new ConcurrentHashMap<>();
+
+        @Override
+        public void sendSms(String phoneNumber, String message) {
+            Matcher matcher = CODE.matcher(message);
+            assertThat(matcher.find()).as("SMS contains a 6-digit code").isTrue();
+            lastCodes.put(phoneNumber, matcher.group(1));
+        }
+
+        String lastCodeFor(String phoneNumber) {
+            return lastCodes.get(phoneNumber);
+        }
+    }
+
+    @TestConfiguration(proxyBeanMethods = false)
+    static class CapturingSmsConfiguration {
+
+        @Bean
+        @Primary
+        CapturingSmsService capturingSmsService() {
+            return new CapturingSmsService();
+        }
+    }
+}
