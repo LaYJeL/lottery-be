@@ -1,5 +1,6 @@
 package com.game.lottery.service;
 
+import com.game.lottery.config.LegacyFeatureProperties;
 import com.game.lottery.dto.AddPaymentMethodRequest;
 import com.game.lottery.dto.DepositRequest;
 import com.game.lottery.dto.PaymentMethodDto;
@@ -10,6 +11,7 @@ import com.game.lottery.dto.WithdrawRequest;
 import com.game.lottery.enums.PaymentMethodType;
 import com.game.lottery.enums.TransactionStatus;
 import com.game.lottery.enums.TransactionType;
+import com.game.lottery.exception.FeatureDisabledException;
 import com.game.lottery.exception.UserNotFoundException;
 import com.game.lottery.exception.WalletNotFoundException;
 import com.game.lottery.mapper.PaymentMethodMapper;
@@ -22,11 +24,11 @@ import com.game.lottery.repository.PaymentMethodRepository;
 import com.game.lottery.repository.TransactionRepository;
 import com.game.lottery.repository.UserRepository;
 import com.game.lottery.repository.WalletRepository;
-import jakarta.transaction.Transactional;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -47,6 +49,7 @@ public class WalletService {
         private final org.springframework.context.ApplicationEventPublisher eventPublisher;
         private final TransactionMapper transactionMapper;
         private final PaymentMethodMapper paymentMethodMapper;
+        private final LegacyFeatureProperties legacy;
 
         public WalletDto getWalletSummary(UUID userId) {
                 Wallet wallet = getOrCreateWallet(userId);
@@ -109,6 +112,9 @@ public class WalletService {
 
         @Transactional
         public TransactionDto deposit(UUID userId, DepositRequest request) {
+                if (!legacy.isDepositsEnabled()) {
+                        throw new FeatureDisabledException("deposits");
+                }
                 Wallet wallet = getOrCreateWallet(userId);
                 PaymentMethod paymentMethod = null;
                 if (request.getPaymentMethodId() != null) {
@@ -132,6 +138,9 @@ public class WalletService {
 
         @Transactional
         public TransactionDto withdraw(UUID userId, WithdrawRequest request) {
+                if (!legacy.isWithdrawalsEnabled()) {
+                        throw new FeatureDisabledException("withdrawals");
+                }
                 // Pessimistic lock: withdraw is a balance debit and must not race with
                 // concurrent withdrawals or competition spends (lost update -> negative
                 // balance / double-spend). Mirrors spendForCompetition.
@@ -178,6 +187,9 @@ public class WalletService {
 
         @Transactional
         public PaymentMethodDto addPaymentMethod(UUID userId, AddPaymentMethodRequest request) {
+                if (!legacy.isPaymentMethodsEnabled()) {
+                        throw new FeatureDisabledException("payment-methods");
+                }
                 User user = userRepository.findById(userId)
                                 .orElseThrow(() -> new UserNotFoundException("User not found with id: " + userId));
 
@@ -200,6 +212,12 @@ public class WalletService {
 
         @Transactional
         public void spendForCompetition(UUID userId, BigDecimal amount, String description) {
+                // Defence in depth: this public method moves money. Only an exactly-zero fee (free competition,
+                // gated by the free-competitions flag in CompetitionService) passes without the paid flag.
+                boolean movesMoney = amount == null || amount.compareTo(BigDecimal.ZERO) != 0;
+                if (movesMoney && !legacy.isPaidCompetitionsEnabled()) {
+                        throw new FeatureDisabledException("competitions");
+                }
                 // Use pessimistic lock to prevent race conditions on balance updates
                 Wallet wallet = walletRepository.findByUserIdWithLock(userId)
                                 .orElseGet(() -> getOrCreateWallet(userId));

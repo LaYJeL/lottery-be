@@ -35,3 +35,14 @@ code. The API contract is unchanged by every item below.
   `HttpRequestMethodNotSupportedException` responses also carry an `Allow` header. Spring Security's URL-rule denials
   (filter level) keep Spring's default empty 401/403 bodies; the JSON `FORBIDDEN`/`UNAUTHORIZED` bodies apply to
   exceptions raised inside handler invocation (method security).
+* 2026-12-02 — Legacy freeze (4.1/4.2): `CompetitionService.joinCompetition` calls `WalletService.spendForCompetition`
+  for **every** competition, including free ones (fee 0). A literal "always" guard on the paid flag would make free
+  competitions unjoinable even with `free-competitions-enabled=true`. Chosen reading: `spendForCompetition` throws
+  `FeatureDisabledException("competitions")` unless the paid flag is on **or** the amount is exactly zero (a zero fee
+  moves no money; negative or null amounts still require the paid flag). Free entry stays gated by
+  `requireEntryEnabled`. In `submitEntry` the competition comes from the loaded entry, so `requireEntryEnabled` runs
+  right after the entry lookup (before the entry status checks).
+* 2026-12-02 — Test support pulled forward: `support/IntegrationTestBase` (+ `MutableClock`, which follows the system
+  clock until pinned/advanced and is reset after each test) is used by `LegacyFreezeIT` and
+  `GamificationClaimConcurrencyIT`. The ledger-integrity `@AfterEach` assertion and the verification-code cleanup cron
+  property are left as a TODO for the stage that adds the ledger / phone hardening.
