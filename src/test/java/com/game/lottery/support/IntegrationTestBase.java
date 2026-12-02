@@ -1,6 +1,7 @@
 package com.game.lottery.support;
 
 import com.game.lottery.TestcontainersConfiguration;
+import com.game.lottery.service.ledger.LedgerIntegrityChecker;
 import org.junit.jupiter.api.AfterEach;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
@@ -16,6 +17,7 @@ import org.springframework.test.web.servlet.MockMvc;
 
 import java.util.UUID;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
 
 /**
@@ -23,7 +25,7 @@ import static org.springframework.security.test.web.servlet.request.SecurityMock
  * chain, rate limiting and all scheduled jobs disabled, and a {@link MutableClock} replacing the {@code Clock} bean.
  * <p>
  * Do not annotate subclasses that exercise money flows with {@code @Transactional}; use fresh random users instead.
- * TODO(BE-1 ledger core): also assert {@code ledgerIntegrityChecker.run()} is empty after each test.
+ * After each test the ledger integrity checks (spec 6.2) must pass, so every test must leave a consistent ledger.
  */
 @SpringBootTest
 @AutoConfigureMockMvc
@@ -37,6 +39,7 @@ import static org.springframework.security.test.web.servlet.request.SecurityMock
         "app.conversions.rematch-cron=-",
         "app.idempotency.cleanup-cron=-",
         "app.ledger.integrity-check-cron=-",
+        "app.phone-verification.cleanup-cron=-",
         "spring.jpa.hibernate.ddl-auto=validate"
 })
 public abstract class IntegrationTestBase {
@@ -47,9 +50,16 @@ public abstract class IntegrationTestBase {
     @Autowired
     protected MutableClock clock;
 
+    @Autowired
+    protected LedgerIntegrityChecker ledgerIntegrityChecker;
+
     @AfterEach
-    void resetClock() {
-        clock.reset();
+    void verifyLedgerAndResetClock() {
+        try {
+            assertThat(ledgerIntegrityChecker.run()).as("ledger integrity violations").isEmpty();
+        } finally {
+            clock.reset();
+        }
     }
 
     /** JWT for a user; the subject must be a UUID because it becomes the user id on first request. */
