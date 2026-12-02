@@ -58,7 +58,9 @@ services:
     ports:
       - "8080:8080"
     volumes:
-      # сюди потім покладемо realm-export.json
+      # lottery-realm.json is a structure-only template (no keys, secrets or users); Keycloak generates keys and the
+      # lottery-backend client secret on import. Optional local admin: copy keycloak/lottery-users-0.json.example to
+      # keycloak/import/lottery-users-0.json (git-ignored) and set a local password.
       - ./keycloak/import:/opt/keycloak/data/import
       - ./keycloak-themes/lottery-theme:/opt/keycloak/themes/lottery-theme
 
@@ -77,15 +79,27 @@ services:
     ports:
       - "8088:8088"
     environment:
+      # Local development only: local profile (mock SMS) and Swagger UI enabled.
+      SPRING_PROFILES_ACTIVE: local
+      SWAGGER_ENABLED: "true"
       SPRING_DATASOURCE_URL: ${SPRING_DATASOURCE_URL}
       SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER}
       SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD}
       SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_ISSUER_URI: ${SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_ISSUER_URI}
       SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_JWK_SET_URI: ${SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_JWK_SET_URI}
+      JWT_AUDIENCES: ${JWT_AUDIENCES:-lottery-backend}
       KEYCLOAK_AUTH_SERVER_URL: ${KEYCLOAK_AUTH_SERVER_URL}
       KEYCLOAK_REALM: ${KEYCLOAK_REALM}
       KEYCLOAK_RESOURCE: ${KEYCLOAK_RESOURCE}
       KEYCLOAK_CREDENTIALS_SECRET: ${KEYCLOAK_CREDENTIALS_SECRET}
+      CORS_ALLOWED_ORIGIN: ${CORS_ALLOWED_ORIGIN:-http://localhost:5173}
+      LOG_LEVEL_APP: ${LOG_LEVEL_APP:-INFO}
+      SERVER_FORWARD_HEADERS_STRATEGY: ${SERVER_FORWARD_HEADERS_STRATEGY:-none}
+      APP_PUBLIC_API_BASE_URL: ${APP_PUBLIC_API_BASE_URL:-http://localhost:8088}
+      BITLABS_ENABLED: ${BITLABS_ENABLED:-false}
+      BITLABS_APP_TOKEN: ${BITLABS_APP_TOKEN:-}
+      BITLABS_APP_SECRET: ${BITLABS_APP_SECRET:-}
+      APP_CLICKS_IP_HASH_PEPPER: ${APP_CLICKS_IP_HASH_PEPPER:-}
     depends_on:
       db:
         condition: service_healthy

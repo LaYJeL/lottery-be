@@ -40,3 +40,6 @@ out/
 .env
 .env.local
 .env.*.local
+
+### Keycloak local users (generated from keycloak/lottery-users-0.json.example; contains a local password) ###
+keycloak/import/lottery-users-0.json
