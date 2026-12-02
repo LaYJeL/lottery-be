@@ -10,5 +10,9 @@ public interface RedemptionOptionRepository extends JpaRepository<RedemptionOpti
 
     boolean existsByCode(String code);
 
+    /** User list: active options, order {@code sortOrder, pointsCost} (spec 9.2). */
     List<RedemptionOption> findByActiveTrueOrderBySortOrderAscPointsCostAsc();
+
+    /** Admin list: all options in the user order, then by code. */
+    List<RedemptionOption> findAllByOrderBySortOrderAscPointsCostAscCodeAsc();
 }
