@@ -1,7 +1,6 @@
 package com.game.lottery.support;
 
 import com.game.lottery.dto.points.PointsBalanceDto;
-import com.game.lottery.enums.ConversionStatus;
 import com.game.lottery.enums.RedemptionStatus;
 import com.game.lottery.model.AdvertiserNetwork;
 import com.game.lottery.model.Conversion;
@@ -12,8 +11,7 @@ import com.game.lottery.repository.ConversionRepository;
 import com.game.lottery.repository.RedemptionOptionRepository;
 import com.game.lottery.repository.RedemptionRequestRepository;
 import com.game.lottery.service.UserProvisioningService;
-import com.game.lottery.service.conversion.ConversionHistoryRecorder;
-import com.game.lottery.service.ledger.ConversionLedgerOps;
+import com.game.lottery.service.conversion.ConversionHoldReleaseService;
 import com.game.lottery.service.ledger.PointsQueryService;
 import com.game.lottery.service.ledger.RedemptionLedgerOps;
 import com.game.lottery.service.offerwall.OfferwallIdentityService;
@@ -37,7 +35,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 
 /**
  * Shared helpers of the postback integration tests (spec 12.3): BitLabs users and signed callbacks, conversion and
- * ledger lookups, and a stand-in for the hold-release job.
+ * ledger lookups, and the hold-release service.
  */
 public abstract class PostbackItSupport extends IntegrationTestBase {
 
@@ -58,15 +56,13 @@ public abstract class PostbackItSupport extends IntegrationTestBase {
     @Autowired
     protected PointsQueryService pointsQueryService;
     @Autowired
-    protected ConversionLedgerOps conversionLedgerOps;
-    @Autowired
-    protected ConversionHistoryRecorder historyRecorder;
-    @Autowired
     protected RedemptionOptionRepository optionRepository;
     @Autowired
     protected RedemptionRequestRepository redemptionRepository;
     @Autowired
     protected RedemptionLedgerOps redemptionLedgerOps;
+    @Autowired
+    protected ConversionHoldReleaseService holdReleaseService;
     @Autowired
     protected JdbcTemplate jdbcTemplate;
     @Autowired
@@ -169,22 +165,9 @@ public abstract class PostbackItSupport extends IntegrationTestBase {
         jdbcTemplate.update("UPDATE lottery.advertiser_networks SET postback_mode = ? WHERE code = 'bitlabs'", mode);
     }
 
-    /**
-     * Releases a due conversion the way the hold-release job does (spec 7.8, per item): lock, re-check, L2,
-     * {@code APPROVED}, history. TODO(BE-2b): replace with {@code ConversionHoldReleaseService.releaseDue(now)}.
-     */
-    protected void releaseLikeJob(UUID conversionId) {
-        tx.executeWithoutResult(status -> {
-            Conversion conversion = conversionRepository.findByIdForUpdate(conversionId).orElseThrow();
-            assertThat(conversion.getStatus()).isEqualTo(ConversionStatus.PENDING);
-            assertThat(conversion.isReviewRequired()).isFalse();
-            assertThat(conversion.getHoldUntil()).isBeforeOrEqualTo(clock.instant());
-            UUID txnId = conversionLedgerOps.postRelease(conversion, "Hold released", null).orElse(null);
-            conversion.setStatus(ConversionStatus.APPROVED);
-            conversion.setApprovedAt(clock.instant());
-            historyRecorder.record(conversion, new ConversionHistoryRecorder.Change(ConversionStatus.PENDING,
-                    "hold released", null, txnId, null), clock.instant());
-        });
+    /** Runs one hold-release pass at the current test clock (spec 12.3: services, never the job wrapper). */
+    protected ConversionHoldReleaseService.ReleaseRunResult releaseDue() {
+        return holdReleaseService.releaseDue(clock.instant());
     }
 
     /** Reserves {@code points} for a pending redemption (L6), lowering AVAILABLE. Returns the redemption id. */

@@ -174,7 +174,7 @@ class BitLabsPostbackIT extends PostbackItSupport {
         Conversion conversion = bitlabsConversion(tx);
 
         clock.advance(Duration.ofDays(31));
-        releaseLikeJob(conversion.getId());
+        releaseDue();
         assertThat(bitlabsConversion(tx).getStatus()).isEqualTo(ConversionStatus.APPROVED);
         assertThat(balance(userId).available()).isEqualTo(POINTS_PER_USD);
         assertThat(balance(userId).pending()).isZero();
@@ -253,7 +253,14 @@ class BitLabsPostbackIT extends PostbackItSupport {
         assertThat(conversion.isReviewRequired()).isTrue();
         assertThat(conversion.getReviewReason()).isEqualTo("reconciliation amount mismatch");
         assertThat(balance(userId).pending()).isEqualTo(2 * POINTS_PER_USD);
-        // TODO(BE-2b): advance the clock and assert holdReleaseService.releaseDue(now) skips the flagged conversion
+
+        clock.advance(Duration.ofDays(31));
+        releaseDue();
+
+        assertThat(bitlabsConversion(tx).getStatus()).isEqualTo(ConversionStatus.PENDING);
+        assertThat(bitlabsConversion(tx).isReviewRequired()).isTrue();
+        assertThat(balance(userId).pending()).isEqualTo(2 * POINTS_PER_USD);
+        assertThat(balance(userId).available()).isZero();
     }
 
     @Test

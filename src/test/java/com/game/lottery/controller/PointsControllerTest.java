@@ -1,11 +1,14 @@
 package com.game.lottery.controller;
 
 import com.game.lottery.config.WebPagingConfig;
+import com.game.lottery.dto.points.ConversionDto;
 import com.game.lottery.dto.points.LedgerEntryDto;
 import com.game.lottery.dto.points.PointsBalanceDto;
+import com.game.lottery.enums.ConversionStatus;
 import com.game.lottery.enums.LedgerReferenceType;
 import com.game.lottery.enums.PointsTransactionType;
 import com.game.lottery.service.UserProvisioningService;
+import com.game.lottery.service.conversion.ConversionQueryService;
 import com.game.lottery.service.ledger.PointsQueryService;
 import com.game.lottery.support.ControllerSliceTest;
 import org.junit.jupiter.api.BeforeEach;
@@ -42,6 +45,8 @@ class PointsControllerTest {
     private MockMvc mockMvc;
     @MockBean
     private PointsQueryService pointsQueryService;
+    @MockBean
+    private ConversionQueryService conversionQueryService;
     @MockBean
     private UserProvisioningService userProvisioningService;
 
@@ -122,5 +127,39 @@ class PointsControllerTest {
         verify(pointsQueryService).getLedger(eq(userId), pageable.capture());
         assertThat(pageable.getValue().getPageSize()).isEqualTo(20);
         assertThat(pageable.getValue().getPageNumber()).isZero();
+    }
+
+    @Test
+    void conversions_shouldReturnConversionsOfCurrentUser_whenAuthenticated() throws Exception {
+        UUID id = UUID.randomUUID();
+        ConversionDto dto = new ConversionDto(id, "bitlabs", "BitLabs", null, 700, ConversionStatus.PENDING, true,
+                Instant.parse("2027-01-01T12:00:00Z"), Instant.parse("2026-12-01T12:00:00Z"), null, null);
+        given(conversionQueryService.getUserConversions(eq(userId), any(Pageable.class)))
+                .willReturn(new PageImpl<>(List.of(dto)));
+
+        mockMvc.perform(get("/api/v1/points/conversions").param("sort", "createdAt,asc").with(jwt()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content[0].id").value(id.toString()))
+                .andExpect(jsonPath("$.content[0].networkCode").value("bitlabs"))
+                .andExpect(jsonPath("$.content[0].networkName").value("BitLabs"))
+                .andExpect(jsonPath("$.content[0].offerTitle").doesNotExist())
+                .andExpect(jsonPath("$.content[0].rewardPoints").value(700))
+                .andExpect(jsonPath("$.content[0].status").value("PENDING"))
+                .andExpect(jsonPath("$.content[0].underReview").value(true))
+                .andExpect(jsonPath("$.content[0].holdUntil").value("2027-01-01T12:00:00Z"))
+                .andExpect(jsonPath("$.content[0].payoutAmount").doesNotExist());
+    }
+
+    @Test
+    void conversions_shouldReturn400InvalidParameter_whenSortPropertyNotWhitelisted() throws Exception {
+        mockMvc.perform(get("/api/v1/points/conversions").param("sort", "rewardPoints,desc").with(jwt()))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("INVALID_PARAMETER"));
+        verifyNoInteractions(conversionQueryService);
+    }
+
+    @Test
+    void conversions_shouldReturn401_whenNoToken() throws Exception {
+        mockMvc.perform(get("/api/v1/points/conversions")).andExpect(status().isUnauthorized());
     }
 }

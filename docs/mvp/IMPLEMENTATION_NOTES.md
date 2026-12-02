@@ -284,3 +284,22 @@ code. The API contract is unchanged by every item below.
   `ConversionEventOrderingIT` (concurrent CREDIT/REVERSAL ×20) and `GenericPostbackIT`; the ledger integrity check
   is clean after each test. Still open for BE-2b: hold release and re-match jobs, `GET /points/conversions`, admin
   conversions/review/postbacks, idempotency and redemption, the remaining `@RateLimited` annotations.
+
+## BE-2b (spec 13 / BE-2 items 5–8)
+
+* 2026-12-02 — JPA auditing (`created_at` / `modified_at` of every `Auditable` entity) now takes its time from the
+  application `Clock` (`DateTimeProvider` bean in `JpaAuditingConfig`). Without it, the redemption caps / matured-credit
+  windows and the 90-day network stats would compare DB timestamps from the system clock with `Instant.now(clock)`,
+  which breaks with the ITs' `MutableClock`. Production behaviour is unchanged (the `Clock` bean is the system UTC
+  clock).
+* 2026-12-02 — Hold release (7.8): the keyset query binds `lastHoldUntil` / `lastId` as text cast to
+  `timestamptz` / `uuid`, so the first page can start at `'-infinity'` exactly as written. A failure while recording
+  a failed attempt is logged and the item is retried on the next run; nothing is thrown out of `releaseDue`. Release
+  ledger description: "Hold released"; history reason: "hold released".
+* 2026-12-02 — Re-match (7.6.3): references are processed one transaction each (`LockTimeouts` → advisory lock →
+  `resolve`); a failing reference is logged and counted, never thrown. The gauge `postback.unmatched_events` is a
+  `MultiGauge` tagged `network=<code>`, refreshed at the end of every sweep.
+* 2026-12-02 — Admin review (8.4) `CREDIT` resets the release bookkeeping (`release_attempts`,
+  `next_release_attempt_at`, `last_release_error`, `approved_at`) like a reinstatement and clears `review_reason`
+  unless the events still mismatch. When the net of the events is ≤ 0, `reversal_reason` is the admin note.
+  `APPLY_REVERSAL` stores the admin note as `reversal_reason` (the resolver's `note` argument).
