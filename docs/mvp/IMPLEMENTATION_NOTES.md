@@ -148,3 +148,63 @@ code. The API contract is unchanged by every item below.
   after FE-a). `npx tsc -b` and `npx eslint .` are clean, and `npm run build` succeeds. Its only warning is the known
   unset `%VITE_KEYCLOAK_URL%` in `index.html` (FE-a note). Not done here: FE item 5, the joint smoke test against BE-2
   (needs the BE-2 endpoints, Keycloak and a BitLabs tunnel).
+
+## BE-1b (spec 13 / BE-1 items 6–10)
+
+* 2026-12-02 — Changesets 018–025 and 027 are the spec SQL (5.2–5.11) verbatim. 026 (4.9) is generated from a
+  name/code table: English and Ukrainian country names plus the lower-case alpha-2 code itself (`'ua'` → `UA`),
+  matched on `lower(trim(country))`; everything that is then still not `^[A-Z]{2}$` becomes `NULL`. Its header comment
+  avoids quotes and semicolons (Liquibase formatted-SQL splitting).
+* 2026-12-02 — `spring.jpa.hibernate.ddl-auto=validate` is set in `IntegrationTestBase` (12.3 recommendation). It
+  passes for every entity, legacy tables included, so it stays on.
+* 2026-12-02 — `org.postgresql:postgresql` moved from `runtimeOnly` to `implementation`: `persistence/PgErrors` reads
+  the constraint name and SQL state from `PSQLException` (4.5).
+* 2026-12-02 — `application.yml` gets `app.phone-verification.cleanup-cron`
+  (`${APP_PHONE_VERIFICATION_CLEANUP_CRON:0 10 4 * * *}`). 4.8 step 4 names the job but section 10 has no property
+  for it; ITs disable it with `-` like the other crons.
+* 2026-12-02 — `PostbackSourceAllowlist` (10.3, "reloaded every 60 s and after any network save") reloads lazily: the
+  first lookup after the snapshot is 60 s old reloads it, and `reload()` is public for BE-2's network-save hook. There
+  is no extra scheduled job. A failed reload keeps the previous snapshot. Entries that are not literal IPs/CIDRs
+  (including IPv4 octets > 255) are skipped, so `IpAddressMatcher` never does a DNS lookup.
+* 2026-12-02 — Rate limiting: a `USER` policy on an anonymous request keys by the client IP. An unknown policy name in
+  `@RateLimited` throws `IllegalStateException` (a programming error; the controller tests catch it). The send
+  endpoint has no in-memory bucket, because 4.8 step 4 makes its caps durable; confirm has `@RateLimited("otp-confirm")`.
+* 2026-12-02 — Phone verification (4.8):
+  * Pre-existing bug fixed: the old confirm incremented `attempts` and then threw inside the same `@Transactional`, so
+    the increment was rolled back and wrong guesses were never counted. Confirm now uses
+    `noRollbackFor = InvalidVerificationCodeException.class`, so attempt counts and consumption are committed.
+  * The phone binding insert uses `INSERT ... ON CONFLICT (phone_e164) WHERE released_at IS NULL DO NOTHING` and then
+    re-reads the winner. A unique violation would abort the surrounding PostgreSQL transaction.
+  * Sends are serialized per user by the profile row lock, and per number by
+    `pg_advisory_xact_lock(hashtextextended('phone-send:'||phone, 0))`, so concurrent sends cannot slip past the
+    durable caps.
+  * `smsService.sendSms` still runs inside the send transaction (P0 has only the mock and disabled senders). A real
+    provider (Q1) should move it to after-commit.
+  * The masked phone always uses 5 stars (`+380*****67`), so the mask does not reveal the number's length.
+  * Missing users in the verification and override flows now throw the existing `UserNotFoundException` (404).
+  * The legacy `PhoneVerificationDto` / `PhoneVerificationRequest` DTOs are kept: the (already failing, DB-less)
+    `UserFlowIntegrationTest`s still reference them. The deleted endpoint, services and test are listed in 4.8 step 5.
+  * A phone change (`PUT /api/v1/users/me`) goes through `ReauthGuard`. Re-submitting the same number in another
+    format only stores the normalized E.164 form and keeps the verification.
+* 2026-12-02 — Country (4.9): `UserUpdateRequest.country` accepts blank as well as `^[A-Z]{2}$`. Blank clears the
+  country (stored as `NULL`), which matches the old "blank means none" behaviour of the profile form.
+* 2026-12-02 — Ledger pre-checks (6.3): `LedgerServiceImpl` rejects a posting that would make PENDING, AVAILABLE or
+  RESERVED negative, or DEBT positive, with `InsufficientPointsException`. A posting that touches AVAILABLE or DEBT and
+  would leave debt together with a positive AVAILABLE (I4) throws `LedgerInvariantViolationException` (500).
+  The builder's own checks (L6 `ACCOUNT_RESTRICTED` / `INSUFFICIENT_POINTS`, L7 `USER_HAS_DEBT`) run first.
+* 2026-12-02 — `ForwardedHeaderSpoofIT`: BE-1 has no postback endpoint, so the IT calls a test-only probe under
+  `/api/public/test-probe/client-ip` (nested in the IT and `@Import`ed). The probe returns `request.getRemoteAddr()`
+  and the allowlist decision. Both required configurations keep `127.0.0.1` (not allowlisted) despite a spoofed
+  `X-Forwarded-For: 18.199.243.90`. A third, positive-control context trusts `127\.0\.0\.1` as a proxy and shows the
+  forwarded IP is used, which proves the scenarios can fail. TODO(BE-2): replace the probe call with a signed BitLabs
+  postback and assert 403 `REJECTED_IP`.
+* 2026-12-02 — `LedgerConcurrencyIT` builds the debt-300 state through the real ledger operations (L1, L2, L6, L4 on
+  repository-saved conversions and redemptions), because BE-1 has no postback or redemption services yet. It repeats
+  the concurrent L2 / L8 race 5 times.
+* 2026-12-02 — Status after BE-1b: the full suite runs 282 tests with 7 failures. These are exactly the pre-existing
+  baseline failures (`CompetitionEntryApprovalTest` ×4, `UserFlowIntegrationTest` ×2, `UserProvisioningCacheTest` ×1;
+  causes as in BE-1a). `VerificationCodeServiceTest` was deleted with its service (4.8 step 5).
+  * Boot check: the jar was started against an empty local PostgreSQL on 5434 with only `SPRING_DATASOURCE_PASSWORD`
+    set. Liquibase applied 018–027 (14 changesets), `/actuator/health` returned `UP` and `/api/v1/points/balance`
+    returned 401.
+  * Not verified here: a fresh Keycloak import (no Keycloak run in this environment, unchanged since BE-1a).
