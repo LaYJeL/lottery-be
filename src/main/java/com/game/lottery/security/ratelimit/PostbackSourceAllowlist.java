@@ -25,8 +25,9 @@ public class PostbackSourceAllowlist {
     static final Duration REFRESH_INTERVAL = Duration.ofSeconds(60);
 
     /** Literal IPv4/IPv6 address with optional prefix length; checked before IpAddressMatcher (no DNS lookups). */
+    private static final String IPV4_OCTET = "(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)";
     private static final Pattern LITERAL_IP_OR_CIDR = Pattern.compile(
-            "^(?:\\d{1,3}(?:\\.\\d{1,3}){3}|[0-9A-Fa-f:]*:[0-9A-Fa-f:.]*)(?:/\\d{1,3})?$");
+            "^(?:" + IPV4_OCTET + "(?:\\." + IPV4_OCTET + "){3}|[0-9A-Fa-f:]*:[0-9A-Fa-f:.]*)(?:/\\d{1,3})?$");
 
     private final AdvertiserNetworkRepository networkRepository;
     private final Clock clock;
