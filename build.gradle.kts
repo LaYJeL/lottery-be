@@ -46,7 +46,8 @@ dependencies {
     // MapStruct
     implementation("org.mapstruct:mapstruct:$mapstructVersion")
 
-    runtimeOnly("org.postgresql:postgresql")
+    // compile scope: persistence/PgErrors reads PSQLException details (spec 4.5)
+    implementation("org.postgresql:postgresql")
     compileOnly("org.projectlombok:lombok")
     annotationProcessor("org.projectlombok:lombok")
     annotationProcessor("org.mapstruct:mapstruct-processor:$mapstructVersion")
