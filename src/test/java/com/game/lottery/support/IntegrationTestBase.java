@@ -36,7 +36,8 @@ import static org.springframework.security.test.web.servlet.request.SecurityMock
         "app.conversions.release-cron=-",
         "app.conversions.rematch-cron=-",
         "app.idempotency.cleanup-cron=-",
-        "app.ledger.integrity-check-cron=-"
+        "app.ledger.integrity-check-cron=-",
+        "spring.jpa.hibernate.ddl-auto=validate"
 })
 public abstract class IntegrationTestBase {
 
