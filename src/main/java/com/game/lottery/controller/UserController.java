@@ -89,9 +89,11 @@ public class UserController {
 
     @PutMapping("/me")
     public ResponseEntity<Void> updateProfile(
-            @RequestBody UserUpdateRequest request) {
+            @Valid @RequestBody UserUpdateRequest request,
+            @AuthenticationPrincipal Jwt jwt) {
         UUID currentUserId = CurrentUser.get();
-        userProvisioningService.updateProfile(currentUserId, request);
+        // A phone change additionally requires a recent login (checked in the service, spec 4.8 step 7)
+        userProvisioningService.updateProfile(currentUserId, request, jwt);
         return ResponseEntity.ok().build();
     }
 

@@ -32,10 +32,14 @@ public class UserProvisioningLogicTest {
     @Mock
     private org.springframework.context.ApplicationEventPublisher applicationEventPublisher;
 
+    @Mock
+    private com.game.lottery.security.ReauthGuard reauthGuard;
+
     @org.junit.jupiter.api.BeforeEach
     void setUp() {
         System.out.println("DEBUG: userRepository is " + userRepository);
-        userProvisioningService = new UserProvisioningService(userRepository, applicationEventPublisher);
+        userProvisioningService = new UserProvisioningService(userRepository, applicationEventPublisher,
+                new com.game.lottery.config.PhoneVerificationProperties(), reauthGuard);
         System.out.println("DEBUG: userProvisioningService created: " + userProvisioningService);
     }
 
@@ -70,7 +74,7 @@ public class UserProvisioningLogicTest {
         // syncFromProfile checks: email, phone, firstName, lastName, country
 
         // Act
-        userProvisioningService.updateProfile(userId, request);
+        userProvisioningService.updateProfile(userId, request, null);
 
         // Assert
         assertEquals("John", profile.getFirstName());

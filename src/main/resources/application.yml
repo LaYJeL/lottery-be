@@ -150,6 +150,7 @@ app:
     max-sends-per-day: 10
     local-trunk-country-code: "380"   # "0XXXXXXXXX" -> "+380XXXXXXXXX" during E.164 normalization
     code-retention: P7D
+    cleanup-cron: ${APP_PHONE_VERIFICATION_CLEANUP_CRON:0 10 4 * * *}   # VerificationCodeCleanupJob (4.8 step 4)
 
   idempotency:
     ttl: PT24H

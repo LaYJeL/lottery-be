@@ -9,13 +9,18 @@ import com.game.lottery.repository.UserRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import com.game.lottery.config.CacheConfig;
+import com.game.lottery.config.PhoneVerificationProperties;
 import com.game.lottery.dto.UserUpdateRequest;
+import com.game.lottery.exception.InvalidRequestException;
+import com.game.lottery.security.ReauthGuard;
+import com.game.lottery.util.PhoneNumbers;
 import org.springframework.cache.annotation.Cacheable;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.Objects;
 import java.util.UUID;
 
 import static com.game.lottery.enums.VerificationLevel.*;
@@ -27,6 +32,8 @@ public class UserProvisioningService {
 
     private final UserRepository userRepository;
     private final org.springframework.context.ApplicationEventPublisher eventPublisher;
+    private final PhoneVerificationProperties phoneVerificationProperties;
+    private final ReauthGuard reauthGuard;
 
     @Transactional
     @Cacheable(value = CacheConfig.USERS_BY_SUB_CACHE, key = "#jwt.subject")
@@ -132,8 +139,13 @@ public class UserProvisioningService {
         return AuthenticationProvider.LOCAL;
     }
 
+    /**
+     * Updates the caller's profile. A phone change is normalized to E.164 (400 VALIDATION_FAILED if impossible),
+     * requires a recent login (403 REAUTH_REQUIRED) and resets the verification flag (spec 4.8 steps 1 and 7).
+     * {@code country} is an ISO-3166 alpha-2 code (validated by the request); blank clears it (spec 4.9).
+     */
     @Transactional
-    public void updateProfile(UUID userId, UserUpdateRequest request) {
+    public void updateProfile(UUID userId, UserUpdateRequest request, Jwt jwt) {
         User user = userRepository.findById(userId)
                 .orElseThrow(() -> {
                     log.error("Attempt to update profile for non-existent user {}", userId);
@@ -150,13 +162,11 @@ public class UserProvisioningService {
             profile.setLastName(request.getLastName());
         if (request.getMiddleName() != null)
             profile.setMiddleName(request.getMiddleName());
-        if (request.getPhoneNumber() != null && !request.getPhoneNumber().equals(profile.getPhone())) {
-            profile.setPhone(request.getPhoneNumber());
-            user.getChecklist().setPhoneVerified(false);
-            log.info("User {} changed phone number. Resetting phone verification status.", userId);
+        if (request.getPhoneNumber() != null) {
+            updatePhone(user, request.getPhoneNumber(), jwt);
         }
         if (request.getCountry() != null)
-            profile.setCountry(request.getCountry());
+            profile.setCountry(request.getCountry().isBlank() ? null : request.getCountry().trim());
         if (request.getBirthDate() != null)
             profile.setBirthDate(request.getBirthDate());
         if (request.getDisplayName() != null)
@@ -168,6 +178,29 @@ public class UserProvisioningService {
         checkAndPromoteToBasic(user);
 
         userRepository.save(user);
+    }
+
+    private void updatePhone(User user, String requestedPhone, Jwt jwt) {
+        UserProfile profile = user.getProfile();
+        String newPhone = null;
+        if (!requestedPhone.isBlank()) {
+            newPhone = PhoneNumbers.toE164(requestedPhone, phoneVerificationProperties.getLocalTrunkCountryCode())
+                    .orElseThrow(() -> new InvalidRequestException("Invalid phone number"));
+        }
+        String currentPhone = profile.getPhone() == null || profile.getPhone().isBlank() ? null
+                : PhoneNumbers.toE164(profile.getPhone(), phoneVerificationProperties.getLocalTrunkCountryCode())
+                        .orElse(profile.getPhone());
+        if (Objects.equals(newPhone, currentPhone)) {
+            if (newPhone != null && !newPhone.equals(profile.getPhone())) {
+                // Same number, stored in its normalized form from now on (no verification reset)
+                profile.setPhone(newPhone);
+            }
+            return;
+        }
+        reauthGuard.requireRecentAuth(jwt);
+        profile.setPhone(newPhone);
+        user.getChecklist().setPhoneVerified(false);
+        log.info("User {} changed phone number. Resetting phone verification status.", user.getId());
     }
 
     private void checkAndPromoteToBasic(User user) {
@@ -194,6 +227,17 @@ public class UserProvisioningService {
         user.getChecklist().setPhoneVerified(true);
         log.info("Phone verified for user {}", userId);
         checkAndPromoteToBasic(user);
+        userRepository.save(user);
+    }
+
+    /** Clears the phone verification flag (admin override, spec 4.8 step 6). */
+    @Transactional
+    public void markPhoneUnverified(UUID userId) {
+        User user = userRepository.findById(userId)
+                .orElseThrow(() -> new IllegalStateException("User not found"));
+
+        user.getChecklist().setPhoneVerified(false);
+        log.info("Phone verification cleared for user {}", userId);
         userRepository.save(user);
     }
 
