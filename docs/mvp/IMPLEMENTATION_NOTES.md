@@ -208,3 +208,79 @@ code. The API contract is unchanged by every item below.
     set. Liquibase applied 018–027 (14 changesets), `/actuator/health` returned `UP` and `/api/v1/points/balance`
     returned 401.
   * Not verified here: a fresh Keycloak import (no Keycloak run in this environment, unchanged since BE-1a).
+
+## BE-2a (spec 13 / BE-2 items 1–4)
+
+* 2026-12-02 — Network admin (9.2): a duplicate `secretRef` is rejected with 400 `VALIDATION_FAILED` (the spec says
+  only "rejected"); a duplicate `code` is 409 `NETWORK_ALREADY_EXISTS`. Both are checked before the insert and mapped
+  from `uk_advertiser_networks_*` on a race. `platformMargin` and `maxPayoutPerConversion` are normalized to scale 4
+  (`HALF_UP`) before the bounds checks; `maxPayoutPerConversion` must also fit `DECIMAL(19,4)`.
+  * Extra GENERIC config rules (to keep the adapter unambiguous): with a `statusParam`, `approvedValues` must not be
+    empty; status values are 1–64 characters and the three lists are pairwise disjoint (case-insensitive); `null`
+    lists are stored as empty lists.
+  * `PostbackSourceAllowlist.reload()` runs after commit (transaction synchronization), or immediately when no
+    transaction is active, so a rolled-back save never changes the allowlist.
+  * `stats` is one grouped query over conversions with `created_at` in the last 90 days (`Clock`), rate scale 4.
+* 2026-12-02 — Offers and clicks: optional offer fields default as documented on `CreateOfferRequest`
+  (`maxConversionsPerClick` 1, `active` true, `sortOrder` 0). The admin list shows `maxRewardPoints = 0` when the
+  network's currency was later removed from `app.points.points-per-unit` (instead of failing the whole page). The click
+  id comes from `Click`'s `@PrePersist` (Hibernate calls it before the assigned-id check); `GenericPostbackIT` covers
+  it through the real click endpoint.
+* 2026-12-02 — `@RateLimited` is already on the new controllers (offers/providers `read`, click `click`, offerwall URL
+  `offerwall`, postback `postback`), as listed in 9.2/10.3. Item 7 of BE-2 (the remaining annotations) stays in BE-2b.
+* 2026-12-02 — Offerwall identity (7.4): the insert is `ON CONFLICT DO NOTHING` **without** a conflict target. With
+  `ON CONFLICT (user_id, network_id)` a collision on `uk_offerwall_identities_uid` would abort the transaction and the
+  spec's "retry once" could not run. The follow-up `SELECT` decides: the user's row (own or a concurrent winner) is
+  returned; no row means a uid collision, and the insert is retried once with a new value.
+  * The provider id is the constant `bitlabs`. It is listed only when `app.offerwall.bitlabs.enabled`, a non-blank
+    app token, and a network with `network-code` that is `BITLABS` and `active` all hold; otherwise
+    `GET /offerwall/{provider}` is 404 `OFFERWALL_UNAVAILABLE`.
+* 2026-12-02 — Strict query parsing (7.2): percent-decoding is lenient (a `%` that does not start a valid `%XX` escape
+  stays literal), and the "unreplaced macro" rule is checked on the raw **and** the decoded value, because e.g.
+  `[%ACTIVITY:TYPE%]` contains the valid escape `%AC`.
+* 2026-12-02 — BitLabs adapter (7.3):
+  * A CREDIT without `uid` is `INVALID_REQUEST` (the table makes `uid` required for CREDIT). A present but malformed
+    uid (not `^[A-Za-z0-9]{22}$`) resolves to `UNKNOWN_USER`, like an unknown one.
+  * `payoutCurrency` is always `USD` for BitLabs (the amount is the `usd` parameter), not `network.payoutCurrency`.
+  * `raw_type` keeps the `type` value as received (≤ 32 characters); kinds are decided on the upper-cased value.
+* 2026-12-02 — GENERIC adapter (7.5): an approval with payout `0` is `IGNORE` ("zero payout", as for BitLabs K2); an
+  approval with a negative payout is `INVALID_REQUEST` (`ck_conversions_payout`). With HMAC, a signature parameter
+  inside the signed part counts as a duplicate (the final one is outside it). A missing or unknown status (when a
+  `statusParam` is configured) is `IGNORE` ("unknown status", WARN). A GENERIC network without `postback_config`
+  (impossible through the admin API) fails signature verification (403).
+* 2026-12-02 — Raw log (7.6 step 7): rows for outcomes decided before parsing (steps 3, 4, 6, 8, 9) are inserted with
+  their final status (no `RECEIVED` row plus update). `signature_valid` is stored as `NULL` when it was not computed
+  (steps 3, 4, 6); the full/sampled rule treats it as `false`, as specified. `postback.rejected` also counts
+  `reason=method` and `reason=config_error`. `IGNORE`/`NEEDS_REVIEW` rows keep `event_kind` and `provider_event_key`
+  but `conversion_ref = NULL` (they belong to no conversion). A `DUPLICATE` row records the existing conversion id.
+  `error_message` of an `APPLIED` row is `NULL` except for "reconciliation amount mismatch" and "reinstatement while
+  quarantined".
+* 2026-12-02 — Apply transaction (7.6.1): the advisory-lock keys are built in Java (`networkId + ":" + ref`,
+  `"offer-user:" + offerId + ":" + userId`) and passed to `hashtextextended(?, 0)`: the same text as the SQL
+  concatenation. When several review triggers apply, the first one in the spec's order is stored. A credit whose
+  earlier events net to ≤ 0 becomes `REVERSED` without `review_required` even if some earlier event did not match,
+  because `ck_conversions_review` allows the flag only on `PENDING`/`APPROVED` (logged as ERROR).
+  `PostbackService.handle` never throws: any unexpected failure is `INTERNAL_ERROR` (500).
+* 2026-12-02 — State resolver (7.6.2):
+  * Step 5 on a `REVERSED` conversion: the same CHECK forbids the flag, so the resolver logs ERROR and continues with
+    the matching events only.
+  * A reinstatement (L5) also clears `approved_at`, `release_attempts`, `next_release_attempt_at` and
+    `last_release_error` (the row keeps only current-cycle values; the history and the ledger keep the past). A
+    quarantined reinstatement (`UNDER_REVIEW`) keeps the reversal fields until the admin decision (BE-2b).
+  * `resolve(...)` has an overload with `(note, triggeringEventId)` for the admin review actions of BE-2b.
+* 2026-12-02 — Tests:
+  * `BitLabsPostbackIT` releases a conversion with a test helper that mirrors one item of the hold-release job (lock,
+    re-check, L2, `APPROVED`, history), marked `TODO(BE-2b)`. The assertion "a flagged conversion is not released by
+    the job" needs the job and is left to BE-2b.
+  * `GenericPostbackIT` creates networks with random codes and secret refs through the admin API and registers their
+    secrets in `NetworksProperties.secrets` at runtime, so it shares the cached IT context.
+  * The `REJECTED_IP` sampled-row test advances the clock by 3 h to get a fresh per-minute sampling budget.
+  * `ForwardedHeaderSpoofIT` now also sends a correctly signed BitLabs postback from `127.0.0.1` with spoofed
+    forwarding headers and asserts 403 `REJECTED_IP` with `signature_valid = true` (its context gets a BitLabs secret
+    and `public-base-url=http://localhost`). The probe checks stay.
+* 2026-12-02 — Status after BE-2a: the full suite runs 558 tests with 7 failures, exactly the pre-existing baseline
+  (`CompetitionEntryApprovalTest` ×4, `UserFlowIntegrationTest` ×2, `UserProvisioningCacheTest` ×1). New ITs:
+  `OfferwallIdentityIT`, `BitLabsPostbackIT` (incl. 20 parallel identical callbacks → one conversion, one L1),
+  `ConversionEventOrderingIT` (concurrent CREDIT/REVERSAL ×20) and `GenericPostbackIT`; the ledger integrity check
+  is clean after each test. Still open for BE-2b: hold release and re-match jobs, `GET /points/conversions`, admin
+  conversions/review/postbacks, idempotency and redemption, the remaining `@RateLimited` annotations.

@@ -2,6 +2,7 @@ package com.game.lottery.integration;
 
 import com.game.lottery.TestcontainersConfiguration;
 import com.game.lottery.security.ratelimit.PostbackSourceAllowlist;
+import com.game.lottery.service.postback.HmacUtils;
 import jakarta.servlet.http.HttpServletRequest;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -16,11 +17,14 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.net.URI;
 import java.util.Map;
+import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -29,9 +33,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * (strategy {@code none}) nor with {@code native} + an explicit internal-proxy regex that does not match the TCP peer.
  * Real HTTP on a random port (MockMvc would bypass Tomcat's RemoteIpValve).
  * <p>
- * BE-1 has no postback endpoint yet, so the request goes to a test-only probe that reports what the postback flow
- * will use: {@code request.getRemoteAddr()} and the source allowlist decision for it.
- * TODO(BE-2): send a correctly signed BitLabs postback instead and assert 403 {@code REJECTED_IP} (spec 12.3).
+ * Each scenario sends a correctly signed BitLabs postback (403 {@code REJECTED_IP}, spec 12.3) and also asks a
+ * test-only probe what the postback flow sees: {@code request.getRemoteAddr()} and the source allowlist decision.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @Import({ TestcontainersConfiguration.class, ForwardedHeaderSpoofIT.ClientIpProbe.class })
@@ -40,9 +43,13 @@ import static org.assertj.core.api.Assertions.assertThat;
         "app.conversions.rematch-cron=-",
         "app.idempotency.cleanup-cron=-",
         "app.ledger.integrity-check-cron=-",
-        "app.phone-verification.cleanup-cron=-"
+        "app.phone-verification.cleanup-cron=-",
+        "app.networks.secrets.bitlabs=" + ForwardedHeaderSpoofIT.BITLABS_SECRET,
+        "app.networks.public-base-url=http://localhost"
 })
 class ForwardedHeaderSpoofIT {
+
+    static final String BITLABS_SECRET = "spoof-test-secret";
 
     /** On the BitLabs allowlist seeded by migration 027. */
     static final String ALLOWLISTED_IP = "18.199.243.90";
@@ -97,6 +104,8 @@ class ForwardedHeaderSpoofIT {
         private TestRestTemplate restTemplate;
         @Autowired
         private PostbackSourceAllowlist allowlist;
+        @Autowired
+        private JdbcTemplate jdbcTemplate;
         @LocalServerPort
         private int port;
 
@@ -116,6 +125,29 @@ class ForwardedHeaderSpoofIT {
             assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
             assertThat(response.getBody()).containsEntry("remoteAddr", "127.0.0.1")
                     .containsEntry("allowlisted", false);
+        }
+
+        @Test
+        void signedPostback_shouldBeRejectedIp_whenXForwardedForIsSpoofed() {
+            String tx = "spoof" + UUID.randomUUID().toString().replace("-", "");
+            String query = "uid=" + "A".repeat(22) + "&tx=" + tx + "&type=COMPLETE&usd=1.00";
+            String hash = HmacUtils.hmacHex(HmacUtils.HMAC_SHA1, BITLABS_SECRET,
+                    "http://localhost/api/public/postback/bitlabs?" + query);
+            HttpHeaders headers = new HttpHeaders();
+            headers.set("X-Forwarded-For", ALLOWLISTED_IP);
+            headers.set("X-Real-IP", ALLOWLISTED_IP);
+            headers.set("Forwarded", "for=" + ALLOWLISTED_IP);
+
+            ResponseEntity<String> response = restTemplate.exchange(URI.create("http://127.0.0.1:" + port
+                    + "/api/public/postback/bitlabs?" + query + "&hash=" + hash), HttpMethod.GET,
+                    new HttpEntity<>(headers), String.class);
+
+            assertThat(response.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+            assertThat(response.getBody()).isEqualTo("FORBIDDEN");
+            Map<String, Object> row = jdbcTemplate.queryForMap("SELECT processing_status, signature_valid, remote_ip"
+                    + " FROM lottery.postback_events WHERE raw_query LIKE ?", "%tx=" + tx + "%");
+            assertThat(row).containsEntry("processing_status", "REJECTED_IP").containsEntry("signature_valid", true)
+                    .containsEntry("remote_ip", "127.0.0.1");
         }
     }
 
