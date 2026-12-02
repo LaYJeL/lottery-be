@@ -101,3 +101,50 @@ code. The API contract is unchanged by every item below.
   avoids inline width styles (CLAUDE.md). The skeletons use Tailwind `motion-safe:animate-pulse` instead of the
   existing `ui/Skeleton`, so loaders respect reduced motion. New keyframes (`fade-in`, `scale-in`, `slide-up`) are
   `@theme` tokens used only through `motion-safe:`.
+
+## FE-b (spec 11.6 admin pages, 12.4, 13 / FE items 3–4) — `lottery-fe`
+
+* 2026-12-02 — Conversion review actions follow the 8.4 table rather than the shorter wording in 11.6:
+  `UNDER_REVIEW` → Credit / Reject; `reviewRequired` **and** status `PENDING`/`APPROVED` → Apply reversal / Dismiss.
+  A flagged row in any other state shows no action, because the backend would answer 409 `INVALID_CONVERSION_STATE`.
+  The queue filter is one select: "Needs review" (default, `needsReview=true`), each status (`status=`), or "All"
+  (neither parameter). The two parameters are never combined. The reason column shows `reviewReason`, falling back to
+  `reversalReason`.
+* 2026-12-02 — Admin forms show the backend detail for `VALIDATION_FAILED` (`getAdminApiErrorMessage` →
+  `admin.validationFailedDetail`, "Please check the form fields: {detail}"). The price floor, margin and hold bounds
+  and the network-config checks all share that one code, so only the message tells the admin what to fix (11.6
+  "server errors (price floor) inline"). Every other code, and every user-facing page, keeps `getApiErrorMessage`.
+* 2026-12-02 — Offers, "show `maxRewardPoints` returned by the API after save": the FE cannot compute the maximum
+  (server-side `RewardCalculator` with the network margin/currency), so the success toast shows the returned value
+  (`admin.offers.savedWithMax`). The table shows reward vs. maximum per row, and the edit form shows the stored
+  maximum as a hint under the reward field. The create form says the maximum appears after saving.
+* 2026-12-02 — Network form: the TOKEN-without-allowed-IPs message is a non-blocking hint ("client hint, server
+  enforces"). The allowed-IP check does block submit: each line must be a literal IPv4 address (regex) or IPv6 address
+  (validated by the WHATWG URL parser, no DNS lookup), with an optional `/prefix` (≤ 32 or ≤ 128). Margin is
+  edited as a percent (`0.3` is shown as `30`, via `Math.round(f * 10000) / 100`) and sent with
+  `Math.round(p * 100) / 10000` (11.1). The form leaves the GENERIC parameter names empty (spec example values are
+  placeholders only) and defaults `signatureMode` to `HMAC_SHA256`. A BITLABS network sends `postbackConfig: null`.
+* 2026-12-02 — Redemption options: a new option starts with `active = false`, like the column default in 022. The
+  edit form shows the stored `minPointsCost` only while face value and currency are unchanged, because the floor is
+  computed from them on the server. The implied rate `pointsCost / faceValue` is computed live.
+* 2026-12-02 — Redemptions: the phone override only sets `verified: true`. The action appears only when
+  `phoneVerified = false` (11.6), with a required reason of ≤ 500 characters. Client max lengths follow the 022 columns
+  (voucher 512, reference 255, admin note 1000, rejection reason 500). Revealed voucher codes (`GET
+  /admin/redemptions/{id}`) are kept only in page state. The admin status labels use new `admin.redemptions.statuses.*`
+  and `admin.conversions.statuses.*` keys (Pending/Approved/…) instead of the user-facing `redemption.status.*` wording
+  ("In review"/"Completed").
+* 2026-12-02 — i18n: the admin pages needed keys beyond the 11.7 list (`admin.actions/edit/editItem/filterAll/
+  noValue/statusActive/statusInactive/validationFailedDetail`, `admin.validation.*`, table and empty-state texts). They
+  were added with identical key sets and placeholders in en/ru/ua. `locales.test.ts` now also checks that every quoted
+  i18n key literal and every template-key prefix in the non-test sources exists in `en.json`. The check was confirmed
+  to fail when a key is missing.
+* 2026-12-02 — Build: the new translations pushed the app chunk past Vite's 500 kB advisory limit (496 → 509 kB).
+  `vite.config.ts` now puts all `node_modules` into one `vendor` chunk (app chunk 181 kB, vendor 328 kB). Rollup's
+  virtual `\0` helper modules go into that chunk too, so the vendor chunk never imports back from the app chunk. A
+  first attempt that split React / Keycloak / i18n into separate chunks failed at runtime (`createContext` of
+  undefined) and was dropped. The final build was checked in headless Chrome: the app boots and starts the Keycloak
+  check-sso redirect.
+* 2026-12-02 — Status after FE-b: `npx vitest run` passes 151 tests in 27 files (39 at the original baseline, 111
+  after FE-a). `npx tsc -b` and `npx eslint .` are clean, and `npm run build` succeeds. Its only warning is the known
+  unset `%VITE_KEYCLOAK_URL%` in `index.html` (FE-a note). Not done here: FE item 5, the joint smoke test against BE-2
+  (needs the BE-2 endpoints, Keycloak and a BitLabs tunnel).
