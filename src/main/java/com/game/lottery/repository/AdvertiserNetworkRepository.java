@@ -16,6 +16,8 @@ public interface AdvertiserNetworkRepository extends JpaRepository<AdvertiserNet
 
     boolean existsBySecretRef(String secretRef);
 
+    boolean existsBySecretRefAndIdNot(String secretRef, UUID id);
+
     List<AdvertiserNetwork> findAllByOrderByCodeAsc();
 
     /** Union source for {@code PostbackSourceAllowlist} (all networks, regardless of mode/active). */
