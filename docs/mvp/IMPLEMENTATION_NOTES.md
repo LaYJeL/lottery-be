@@ -46,3 +46,9 @@ code. The API contract is unchanged by every item below.
   clock until pinned/advanced and is reset after each test) is used by `LegacyFreezeIT` and
   `GamificationClaimConcurrencyIT`. The ledger-integrity `@AfterEach` assertion and the verification-code cleanup cron
   property are left as a TODO for the stage that adds the ledger / phone hardening.
+* 2026-12-02 — `claimReward` fix (4.6): `persistence/LockTimeouts` and `DbProperties` (`app.db`) were pulled forward
+  from BE-1 item 7 because step 3 of 4.6 starts with `LockTimeouts.apply()`. A missing progress row still throws the
+  existing `TaskProgressNotFoundException` (404), as before. `GamificationClaimConcurrencyIT` makes the race
+  deterministic (the first claim holds its transaction open until `pg_stat_activity` shows the second claim waiting on
+  a lock) and proves the shared task row is not locked (user B's claim completes while user A's claim transaction is
+  still open; with a `join fetch` lock query it fails with a lock timeout — checked by mutation).

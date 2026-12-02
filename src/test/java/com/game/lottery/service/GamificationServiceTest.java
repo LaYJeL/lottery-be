@@ -1,14 +1,20 @@
 package com.game.lottery.service;
 
+import com.game.lottery.config.LegacyFeatureProperties;
 import com.game.lottery.dto.UserTaskDto;
 import com.game.lottery.enums.TaskActionType;
 import com.game.lottery.enums.TaskCategory;
 import com.game.lottery.enums.TaskStatus;
+import com.game.lottery.exception.TaskNotClaimableException;
+import com.game.lottery.exception.TaskProgressNotFoundException;
+import com.game.lottery.exception.UserNotFoundException;
 import com.game.lottery.model.Task;
 import com.game.lottery.model.User;
 import com.game.lottery.model.UserProfile;
 import com.game.lottery.model.UserTaskProgress;
+import com.game.lottery.persistence.LockTimeouts;
 import com.game.lottery.repository.TaskRepository;
+import com.game.lottery.repository.UserProfileRepository;
 import com.game.lottery.repository.UserRepository;
 import com.game.lottery.repository.UserTaskProgressRepository;
 import com.game.lottery.service.gamification.ConditionEvaluator;
@@ -17,8 +23,10 @@ import com.game.lottery.service.gamification.TaskCycleManager;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InOrder;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
+import org.mockito.Spy;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.math.BigDecimal;
@@ -48,6 +56,12 @@ class GamificationServiceTest {
     private ConditionEvaluator conditionEvaluator;
     @Mock
     private TaskCycleManager taskCycleManager;
+    @Mock
+    private UserProfileRepository userProfileRepository;
+    @Mock
+    private LockTimeouts lockTimeouts;
+    @Spy
+    private LegacyFeatureProperties legacy = new LegacyFeatureProperties();
 
     @InjectMocks
     private GamificationService gamificationService;
@@ -131,16 +145,11 @@ class GamificationServiceTest {
     @Test
     void claimReward_shouldAwardPointsAndMarkClaimed() {
         // Arrange
-        UserTaskProgress progress = UserTaskProgress.builder()
-                .user(user)
-                .task(task)
-                .currentCount(1)
-                .status(TaskStatus.COMPLETED)
-                .build();
+        UserTaskProgress progress = completedProgress();
 
-        when(progressRepository.findByUserIdAndTaskId(user.getId(), task.getId()))
+        when(progressRepository.findByUserIdAndTaskIdForUpdate(user.getId(), task.getId()))
                 .thenReturn(Optional.of(progress));
-        when(userRepository.findById(user.getId())).thenReturn(Optional.of(user));
+        when(userProfileRepository.findByUserIdForUpdate(user.getId())).thenReturn(Optional.of(profile));
 
         // Act
         gamificationService.claimReward(user.getId(), task.getId());
@@ -149,8 +158,56 @@ class GamificationServiceTest {
         assertEquals(TaskStatus.CLAIMED, progress.getStatus());
         assertEquals(10, profile.getReputation());
         assertEquals(1, profile.getTasksCompleted());
-        verify(userRepository).save(user);
+        verify(userProfileRepository).save(profile);
         verify(progressRepository).save(progress);
+    }
+
+    @Test
+    void claimReward_shouldLockProgressThenProfile_whenClaiming() {
+        UserTaskProgress progress = completedProgress();
+        when(progressRepository.findByUserIdAndTaskIdForUpdate(user.getId(), task.getId()))
+                .thenReturn(Optional.of(progress));
+        when(userProfileRepository.findByUserIdForUpdate(user.getId())).thenReturn(Optional.of(profile));
+
+        gamificationService.claimReward(user.getId(), task.getId());
+
+        InOrder inOrder = inOrder(lockTimeouts, progressRepository, userProfileRepository);
+        inOrder.verify(lockTimeouts).apply();
+        inOrder.verify(progressRepository).findByUserIdAndTaskIdForUpdate(user.getId(), task.getId());
+        inOrder.verify(userProfileRepository).findByUserIdForUpdate(user.getId());
+        // The unlocked read paths must not be used for the claim
+        verify(progressRepository, never()).findByUserIdAndTaskId(any(), any());
+        verify(userRepository, never()).findById(any());
+    }
+
+    @Test
+    void claimReward_shouldSkipCurrency_whenTaskCurrencyRewardsDisabled() {
+        task.setRewardCurrency(new BigDecimal("5.00"));
+        UserTaskProgress progress = completedProgress();
+        when(progressRepository.findByUserIdAndTaskIdForUpdate(user.getId(), task.getId()))
+                .thenReturn(Optional.of(progress));
+        when(userProfileRepository.findByUserIdForUpdate(user.getId())).thenReturn(Optional.of(profile));
+
+        gamificationService.claimReward(user.getId(), task.getId());
+
+        assertEquals(0, BigDecimal.ZERO.compareTo(profile.getBalance()));
+        assertEquals(0, BigDecimal.ZERO.compareTo(profile.getTotalWinnings()));
+        assertEquals(10, profile.getReputation(), "reputation is still awarded");
+    }
+
+    @Test
+    void claimReward_shouldAwardCurrency_whenTaskCurrencyRewardsEnabled() {
+        legacy.setTaskCurrencyRewardsEnabled(true);
+        task.setRewardCurrency(new BigDecimal("5.00"));
+        UserTaskProgress progress = completedProgress();
+        when(progressRepository.findByUserIdAndTaskIdForUpdate(user.getId(), task.getId()))
+                .thenReturn(Optional.of(progress));
+        when(userProfileRepository.findByUserIdForUpdate(user.getId())).thenReturn(Optional.of(profile));
+
+        gamificationService.claimReward(user.getId(), task.getId());
+
+        assertEquals(0, new BigDecimal("5.00").compareTo(profile.getBalance()));
+        assertEquals(0, new BigDecimal("5.00").compareTo(profile.getTotalWinnings()));
     }
 
     @Test
@@ -163,11 +220,14 @@ class GamificationServiceTest {
                 .status(TaskStatus.IN_PROGRESS)
                 .build();
 
-        when(progressRepository.findByUserIdAndTaskId(user.getId(), task.getId()))
+        when(progressRepository.findByUserIdAndTaskIdForUpdate(user.getId(), task.getId()))
                 .thenReturn(Optional.of(progress));
 
         // Act & Assert
-        assertThrows(RuntimeException.class, () -> gamificationService.claimReward(user.getId(), task.getId()));
+        assertThrows(TaskNotClaimableException.class,
+                () -> gamificationService.claimReward(user.getId(), task.getId()));
+        verify(userProfileRepository, never()).findByUserIdForUpdate(any());
+        verify(progressRepository, never()).save(any());
     }
 
     @Test
@@ -180,11 +240,42 @@ class GamificationServiceTest {
                 .status(TaskStatus.CLAIMED)
                 .build();
 
-        when(progressRepository.findByUserIdAndTaskId(user.getId(), task.getId()))
+        when(progressRepository.findByUserIdAndTaskIdForUpdate(user.getId(), task.getId()))
                 .thenReturn(Optional.of(progress));
 
         // Act & Assert
-        assertThrows(RuntimeException.class, () -> gamificationService.claimReward(user.getId(), task.getId()));
+        assertThrows(TaskNotClaimableException.class,
+                () -> gamificationService.claimReward(user.getId(), task.getId()));
+        assertEquals(0, profile.getReputation());
+    }
+
+    @Test
+    void claimReward_shouldThrowTaskProgressNotFound_whenNoProgress() {
+        when(progressRepository.findByUserIdAndTaskIdForUpdate(user.getId(), task.getId()))
+                .thenReturn(Optional.empty());
+
+        assertThrows(TaskProgressNotFoundException.class,
+                () -> gamificationService.claimReward(user.getId(), task.getId()));
+    }
+
+    @Test
+    void claimReward_shouldThrowUserNotFound_whenProfileMissing() {
+        UserTaskProgress progress = completedProgress();
+        when(progressRepository.findByUserIdAndTaskIdForUpdate(user.getId(), task.getId()))
+                .thenReturn(Optional.of(progress));
+        when(userProfileRepository.findByUserIdForUpdate(user.getId())).thenReturn(Optional.empty());
+
+        assertThrows(UserNotFoundException.class, () -> gamificationService.claimReward(user.getId(), task.getId()));
+        verify(userProfileRepository, never()).save(any());
+    }
+
+    private UserTaskProgress completedProgress() {
+        return UserTaskProgress.builder()
+                .user(user)
+                .task(task)
+                .currentCount(1)
+                .status(TaskStatus.COMPLETED)
+                .build();
     }
 
     @Test
