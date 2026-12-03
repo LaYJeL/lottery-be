@@ -194,6 +194,32 @@ class OfferAdminServiceTest {
         assertThat(pageable.getValue().getSort().getOrderFor("createdAt").isDescending()).isTrue();
     }
 
+    @Test
+    void create_shouldReturnValidationError_whenPayoutTimesRateOverflowsLong() {
+        PointsProperties points = new PointsProperties();
+        points.setPointsPerUnit(Map.of("USD", 1_000_000_000L));
+        OfferAdminService hugeRate = new OfferAdminService(offerRepository, networkRepository,
+                new RewardCalculatorImpl(points), new OfferMapperImpl(), adminAuditService);
+
+        assertThatThrownBy(() -> hugeRate.create(create(new BigDecimal("999999999999999"), 1L, null, List.of())))
+                .isInstanceOf(InvalidRequestException.class).hasMessageContaining("payout");
+        verify(offerRepository, never()).saveAndFlush(any());
+    }
+
+    @Test
+    void list_shouldShowZeroMaxReward_whenStoredPayoutOverflowsAtCurrentRate() {
+        PointsProperties points = new PointsProperties();
+        points.setPointsPerUnit(Map.of("USD", 1_000_000_000L));
+        OfferAdminService hugeRate = new OfferAdminService(offerRepository, networkRepository,
+                new RewardCalculatorImpl(points), new OfferMapperImpl(), adminAuditService);
+        when(offerRepository.findByNetworkId(eq(network.getId()), any(Pageable.class))).thenReturn(new PageImpl<>(
+                List.of(Offer.builder().id(UUID.randomUUID()).network(network)
+                        .payout(new BigDecimal("999999999999999")).build())));
+
+        assertThat(hugeRate.list(network.getId(), PageRequest.of(0, 20)).getContent())
+                .singleElement().satisfies(dto -> assertThat(dto.maxRewardPoints()).isZero());
+    }
+
     private CreateOfferRequest create(BigDecimal payout, Long reward, Integer maxPerClick, List<String> countries) {
         return new CreateOfferRequest(network.getId(), "ext-1", "Install", null, null, TEMPLATE, payout, reward,
                 maxPerClick, null, countries, null, null);

@@ -157,8 +157,15 @@ public class OfferAdminService {
         if (payout.signum() <= 0 || payout.precision() - payout.scale() > MAX_PAYOUT_INTEGER_DIGITS) {
             throw new InvalidRequestException("payout must be > 0 and fit DECIMAL(19,4)");
         }
-        long maxRewardPoints = rewardCalculator.rewardPoints(payout, network.getPayoutCurrency(),
-                network.getPlatformMargin());
+        long maxRewardPoints;
+        try {
+            maxRewardPoints = rewardCalculator.rewardPoints(payout, network.getPayoutCurrency(),
+                    network.getPlatformMargin());
+        } catch (ArithmeticException ex) {
+            // payout × points rate does not fit a long (only with a very large configured rate)
+            throw new InvalidRequestException("payout is too large for the configured points rate of "
+                    + network.getPayoutCurrency());
+        }
         if (rewardPoints == null || rewardPoints < 1 || rewardPoints > maxRewardPoints) {
             throw new InvalidRequestException("rewardPoints must be between 1 and " + maxRewardPoints
                     + " (payout after the network margin)");
@@ -185,13 +192,19 @@ public class OfferAdminService {
                 Objects.requireNonNullElse(sortOrder, 0));
     }
 
-    /** The list must not fail when a network's currency was removed from the config later; 0 is shown instead. */
+    /**
+     * The list must not fail when a network's currency was removed from the config later, or its rate was raised so
+     * far that the payout no longer converts to a long; 0 is shown instead.
+     */
     private long maxRewardPointsOrZero(Offer offer) {
         try {
             return rewardCalculator.rewardPoints(offer.getPayout(), offer.getNetwork().getPayoutCurrency(),
                     offer.getNetwork().getPlatformMargin());
         } catch (CurrencyNotConfiguredException ex) {
             log.warn("No points rate for currency of offerId={}", offer.getId());
+            return 0;
+        } catch (ArithmeticException ex) {
+            log.warn("Payout of offerId={} overflows the points rate", offer.getId());
             return 0;
         }
     }
