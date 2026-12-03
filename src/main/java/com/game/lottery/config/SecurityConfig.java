@@ -1,5 +1,7 @@
 package com.game.lottery.config;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.game.lottery.security.JsonSecurityErrorHandler;
 import com.game.lottery.security.UserProvisioningFilter;
 import com.game.lottery.service.UserProvisioningService;
 import lombok.RequiredArgsConstructor;
@@ -25,9 +27,13 @@ public class SecurityConfig {
 
     private final UserProvisioningService userProvisioningService;
     private final CorsConfig corsConfig;
+    private final ObjectMapper objectMapper;
 
     @Bean
     public SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
+        // Filter-level 401/403 (missing or invalid JWT, admin URL rule) get the same ErrorResponse JSON as the
+        // exceptions handled by GlobalExceptionHandler (spec 9.3)
+        JsonSecurityErrorHandler securityErrorHandler = new JsonSecurityErrorHandler(objectMapper);
         http
                 .cors(Customizer.withDefaults())
                 .csrf(AbstractHttpConfigurer::disable)
@@ -39,8 +45,13 @@ public class SecurityConfig {
                         // Second, independent layer next to the class-level @PreAuthorize on admin controllers
                         .requestMatchers("/api/v1/admin/**").hasRole("ADMIN")
                         .anyRequest().authenticated())
-                .oauth2ResourceServer(
-                        oauth2 -> oauth2.jwt(jwt -> jwt.jwtAuthenticationConverter(jwtAuthenticationConverter())))
+                .exceptionHandling(exceptions -> exceptions
+                        .authenticationEntryPoint(securityErrorHandler)
+                        .accessDeniedHandler(securityErrorHandler))
+                .oauth2ResourceServer(oauth2 -> oauth2
+                        .authenticationEntryPoint(securityErrorHandler)
+                        .accessDeniedHandler(securityErrorHandler)
+                        .jwt(jwt -> jwt.jwtAuthenticationConverter(jwtAuthenticationConverter())))
                 .addFilterAfter(new UserProvisioningFilter(userProvisioningService),
                         BearerTokenAuthenticationFilter.class);
 
