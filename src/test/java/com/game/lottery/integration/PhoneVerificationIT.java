@@ -1,5 +1,6 @@
 package com.game.lottery.integration;
 
+import com.game.lottery.model.UserOnboarding;
 import com.game.lottery.service.SmsService;
 import com.game.lottery.support.IntegrationTestBase;
 import org.junit.jupiter.api.BeforeEach;
@@ -13,6 +14,10 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import jakarta.persistence.EntityManager;
 
 import javax.sql.DataSource;
 import java.sql.Connection;
@@ -52,6 +57,10 @@ class PhoneVerificationIT extends IntegrationTestBase {
     private JdbcTemplate jdbcTemplate;
     @Autowired
     private DataSource dataSource;
+    @Autowired
+    private PlatformTransactionManager transactionManager;
+    @Autowired
+    private EntityManager entityManager;
 
     private String phone;
 
@@ -145,6 +154,37 @@ class PhoneVerificationIT extends IntegrationTestBase {
         assertThat(jdbcTemplate.queryForObject("SELECT phone FROM lottery.user_profiles WHERE user_id = ?",
                 String.class, user)).isEqualTo(newPhone);
         assertThat(phoneVerified(user)).isFalse();
+    }
+
+    /**
+     * A profile save without a phone must not write back a stale phone_verified: when a confirm commits between the
+     * save's read of the onboarding row and its flush, only the checklist flag that changed may be written.
+     */
+    @Test
+    void onboardingUpdate_shouldKeepConcurrentPhoneFlag_whenOtherChecklistFlagChanges() throws Exception {
+        UUID user = UUID.randomUUID();
+        setPhone(user, phone);
+        assertThat(phoneVerified(user)).isFalse();
+
+        new TransactionTemplate(transactionManager).executeWithoutResult(tx -> {
+            UserOnboarding onboarding = entityManager.find(UserOnboarding.class, user);
+            assertThat(onboarding.isPhoneVerified()).isFalse();
+            // A confirm commits on another connection after the row was read ...
+            try (Connection confirm = dataSource.getConnection()) {
+                confirm.setAutoCommit(true);
+                try (PreparedStatement flag = confirm.prepareStatement(
+                        "UPDATE lottery.user_onboardings SET phone_verified = TRUE WHERE user_id = ?")) {
+                    flag.setObject(1, user);
+                    flag.executeUpdate();
+                }
+            } catch (java.sql.SQLException ex) {
+                throw new IllegalStateException(ex);
+            }
+            // ... and then this transaction flips an unrelated checklist flag
+            onboarding.setFirstNamePresent(!onboarding.isFirstNamePresent());
+        });
+
+        assertThat(phoneVerified(user)).isTrue();
     }
 
     @Test

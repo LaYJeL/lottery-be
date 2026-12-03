@@ -525,3 +525,9 @@ code. The API contract is unchanged by every item below.
   the known baseline (`CompetitionEntryApprovalTest` ×4, `UserFlowIntegrationTest` ×2, `UserProvisioningCacheTest`
   ×1). No Liquibase changeset was needed. The phone override audit snapshot change got a targeted re-run afterwards
   (`PhoneVerificationBindingServiceTest`, `PhoneVerificationIT`: green).
+* 2026-12-03 — Found by the re-review of the fixes above (pre-existing): `UserOnboarding` had no `@DynamicUpdate`, so a
+  profile save without a phone that flipped another checklist flag rewrote the whole `user_onboardings` row, including
+  a stale `phone_verified`. A confirm or admin override that committed in between was undone (an override to false
+  could leave the flag true with no active binding). `UserOnboarding` now has `@DynamicUpdate`, like `UserProfile`.
+  Test: `PhoneVerificationIT.onboardingUpdate_shouldKeepConcurrentPhoneFlag_whenOtherChecklistFlagChanges` (failed
+  before, passes now). Full suite after this change: 782 tests, the same 7 baseline failures.
