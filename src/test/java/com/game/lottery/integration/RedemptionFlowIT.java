@@ -236,6 +236,27 @@ class RedemptionFlowIT extends PostbackItSupport {
     }
 
     @Test
+    void approve_shouldAcceptAdminNoteOfMaximumLength_andKeepItOutOfTheAuditReason() throws Exception {
+        UUID userId = readyUser(1);
+        UUID optionId = createOption(5_000, "5.00");
+        String redemptionId = createdRedemptionId(userId, optionId);
+        String note = "n".repeat(1000);
+
+        decide(redemptionId, "approve", "{\"voucherCode\":\"CODE-1234-5678\",\"adminNote\":\"" + note + "\"}",
+                adminId)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("APPROVED"))
+                .andExpect(jsonPath("$.adminNote").value(note));
+
+        assertThat(jdbcTemplate.queryForObject("SELECT reason IS NULL FROM lottery.admin_audit_log"
+                + " WHERE entity_type = 'REDEMPTION' AND entity_id = ?::uuid AND action = 'REDEMPTION_APPROVE'",
+                Boolean.class, redemptionId)).isTrue();
+        assertThat(jdbcTemplate.queryForObject("SELECT after_state ->> 'adminNote' FROM lottery.admin_audit_log"
+                + " WHERE entity_type = 'REDEMPTION' AND entity_id = ?::uuid AND action = 'REDEMPTION_APPROVE'",
+                String.class, redemptionId)).isEqualTo(note);
+    }
+
+    @Test
     void reject_shouldRestoreAvailablePoints() throws Exception {
         UUID userId = readyUser(1);
         UUID optionId = createOption(5_000, "5.00");

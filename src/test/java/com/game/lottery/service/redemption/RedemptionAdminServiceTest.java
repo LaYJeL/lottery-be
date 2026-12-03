@@ -57,6 +57,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
@@ -137,8 +138,9 @@ class RedemptionAdminServiceTest {
 
         ArgumentCaptor<Object> after = ArgumentCaptor.forClass(Object.class);
         verify(adminAuditService).record(eq(AdminAuditAction.REDEMPTION_APPROVE), eq("REDEMPTION"),
-                eq(redemption.getId()), any(RedemptionAuditSnapshot.class), after.capture(), eq("sent by e-mail"));
+                eq(redemption.getId()), any(RedemptionAuditSnapshot.class), after.capture(), isNull());
         RedemptionAuditSnapshot snapshot = (RedemptionAuditSnapshot) after.getValue();
+        assertThat(snapshot.adminNote()).isEqualTo("sent by e-mail");
         assertThat(snapshot.voucherCodeSet()).isTrue();
         String auditJson = new ObjectMapper().registerModule(new JavaTimeModule()).writeValueAsString(snapshot);
         assertThat(auditJson).doesNotContain(VOUCHER);

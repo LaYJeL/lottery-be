@@ -135,8 +135,9 @@ public class RedemptionAdminService {
         redemption.setSettleTxnId(settleTxnId);
         redemptionRepository.saveAndFlush(redemption);
 
+        // No audit reason: the admin note (up to 1000 chars) is in the after-snapshot; admin_audit_log.reason is 500
         adminAuditService.record(AdminAuditAction.REDEMPTION_APPROVE, ENTITY_TYPE, redemption.getId(), before,
-                RedemptionAuditSnapshot.of(redemption), redemption.getAdminNote());
+                RedemptionAuditSnapshot.of(redemption), null);
         log.info("redemption approved redemptionId={} userId={} pointsCost={} adminId={}", redemption.getId(),
                 redemption.getUserId(), redemption.getPointsCost(), adminId);
         return toDto(redemption, mask(redemption.getVoucherCode()), user);
