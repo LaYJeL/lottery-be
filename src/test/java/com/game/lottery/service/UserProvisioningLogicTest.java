@@ -2,6 +2,7 @@ package com.game.lottery.service;
 
 import com.game.lottery.dto.UserUpdateRequest;
 import com.game.lottery.enums.VerificationLevel;
+import com.game.lottery.exception.UserNotFoundException;
 import com.game.lottery.model.User;
 import com.game.lottery.model.UserOnboarding;
 import com.game.lottery.model.UserProfile;
@@ -19,6 +20,7 @@ import java.util.Optional;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -136,5 +138,19 @@ public class UserProvisioningLogicTest {
         User savedUser = userCaptor.getValue();
         assertEquals(sub, savedUser.getKeycloakSub());
         assertEquals("new@test.com", savedUser.getProfile().getEmail());
+    }
+
+    @Test
+    void userUpdates_shouldThrowUserNotFound_whenUserMissing() {
+        UUID missing = UUID.randomUUID();
+        when(userRepository.findById(missing)).thenReturn(Optional.empty());
+
+        assertThrows(UserNotFoundException.class,
+                () -> userProvisioningService.updateProfile(missing, new UserUpdateRequest(), null));
+        assertThrows(UserNotFoundException.class, () -> userProvisioningService.markPhoneVerified(missing));
+        assertThrows(UserNotFoundException.class, () -> userProvisioningService.markPhoneUnverified(missing));
+        assertThrows(UserNotFoundException.class,
+                () -> userProvisioningService.updateEmailLocal(missing, "new@test.com"));
+        assertThrows(UserNotFoundException.class, () -> userProvisioningService.deactivateUser(missing));
     }
 }

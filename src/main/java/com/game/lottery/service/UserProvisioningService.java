@@ -12,6 +12,7 @@ import com.game.lottery.config.CacheConfig;
 import com.game.lottery.config.PhoneVerificationProperties;
 import com.game.lottery.dto.UserUpdateRequest;
 import com.game.lottery.exception.InvalidRequestException;
+import com.game.lottery.exception.UserNotFoundException;
 import com.game.lottery.security.ReauthGuard;
 import com.game.lottery.util.PhoneNumbers;
 import org.springframework.cache.annotation.Cacheable;
@@ -149,7 +150,7 @@ public class UserProvisioningService {
         User user = userRepository.findById(userId)
                 .orElseThrow(() -> {
                     log.error("Attempt to update profile for non-existent user {}", userId);
-                    return new IllegalStateException("User not found");
+                    return new UserNotFoundException("User not found");
                 });
 
         log.info("Updating profile for user {}", userId);
@@ -222,7 +223,7 @@ public class UserProvisioningService {
     @Transactional
     public void markPhoneVerified(UUID userId) {
         User user = userRepository.findById(userId)
-                .orElseThrow(() -> new IllegalStateException("User not found"));
+                .orElseThrow(() -> new UserNotFoundException("User not found"));
 
         user.getChecklist().setPhoneVerified(true);
         log.info("Phone verified for user {}", userId);
@@ -234,7 +235,7 @@ public class UserProvisioningService {
     @Transactional
     public void markPhoneUnverified(UUID userId) {
         User user = userRepository.findById(userId)
-                .orElseThrow(() -> new IllegalStateException("User not found"));
+                .orElseThrow(() -> new UserNotFoundException("User not found"));
 
         user.getChecklist().setPhoneVerified(false);
         log.info("Phone verification cleared for user {}", userId);
@@ -244,7 +245,7 @@ public class UserProvisioningService {
     @Transactional
     public void updateEmailLocal(UUID userId, String newEmail) {
         User user = userRepository.findById(userId)
-                .orElseThrow(() -> new IllegalStateException("User not found"));
+                .orElseThrow(() -> new UserNotFoundException("User not found"));
 
         user.getProfile().setEmail(newEmail);
         user.getChecklist().setEmailVerified(false);
@@ -255,7 +256,7 @@ public class UserProvisioningService {
     @Transactional
     public void deactivateUser(UUID userId) {
         User user = userRepository.findById(userId)
-                .orElseThrow(() -> new IllegalStateException("User not found"));
+                .orElseThrow(() -> new UserNotFoundException("User not found"));
 
         user.setAccountStatus(AccountStatus.DELETED);
         userRepository.save(user);
