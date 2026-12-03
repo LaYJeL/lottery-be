@@ -190,7 +190,21 @@ class RedemptionOptionServiceTest {
         assertThat(RedemptionOptionService.impliedPointsPerUnit(10_000, new BigDecimal("3.00")))
                 .isEqualByComparingTo("3333.33");
         assertThat(RedemptionOptionService.minPointsCost(new BigDecimal("0.01"), 25, new BigDecimal("0.05")))
-                .isEqualTo(1);
+                .hasValue(1);
+    }
+
+    @Test
+    void minPointsCost_shouldBeEmpty_whenFloorExceedsLongRange() {
+        assertThat(RedemptionOptionService.minPointsCost(new BigDecimal("99999999999999999.00"), 1080,
+                new BigDecimal("0.05"))).isEmpty();
+    }
+
+    @Test
+    void create_shouldReject400_whenSeventeenDigitFaceValueOverflowsFloor() {
+        assertThatThrownBy(() -> service.create(request("GIFT", Long.MAX_VALUE, "99999999999999999", "USD")))
+                .isInstanceOf(InvalidRequestException.class)
+                .hasMessageContaining("faceValue is too large");
+        verify(optionRepository, never()).saveAndFlush(any());
     }
 
     private static UpsertRedemptionOptionRequest request(String code, long pointsCost, String faceValue,

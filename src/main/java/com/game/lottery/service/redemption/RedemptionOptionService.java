@@ -25,6 +25,7 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.List;
 import java.util.Objects;
+import java.util.OptionalLong;
 import java.util.UUID;
 import java.util.regex.Pattern;
 
@@ -112,12 +113,19 @@ public class RedemptionOptionService {
         return toAdminDto(option);
     }
 
-    /** {@code ceil(faceValue × rate × (1 − tolerance))}; {@code faceValue} must already have scale 2. */
-    static long minPointsCost(BigDecimal faceValue, long pointsPerUnit, BigDecimal tolerance) {
-        return faceValue.multiply(BigDecimal.valueOf(pointsPerUnit))
-                .multiply(BigDecimal.ONE.subtract(tolerance))
-                .setScale(0, RoundingMode.CEILING)
-                .longValueExact();
+    /**
+     * {@code ceil(faceValue × rate × (1 − tolerance))}; {@code faceValue} must already have scale 2. Empty when the
+     * floor does not fit a {@code long} (a face value of up to 17 integer digits times the rate can exceed it).
+     */
+    static OptionalLong minPointsCost(BigDecimal faceValue, long pointsPerUnit, BigDecimal tolerance) {
+        try {
+            return OptionalLong.of(faceValue.multiply(BigDecimal.valueOf(pointsPerUnit))
+                    .multiply(BigDecimal.ONE.subtract(tolerance))
+                    .setScale(0, RoundingMode.CEILING)
+                    .longValueExact());
+        } catch (ArithmeticException ex) {
+            return OptionalLong.empty();
+        }
     }
 
     /** {@code pointsCost / faceValue}, scale 2, {@code HALF_UP}. */
@@ -153,7 +161,9 @@ public class RedemptionOptionService {
             throw new InvalidRequestException("pointsCost must be > 0");
         }
         long pointsCost = request.pointsCost();
-        long minPointsCost = minPointsCost(faceValue, rate, redemptionProperties.getPriceTolerance());
+        long minPointsCost = minPointsCost(faceValue, rate, redemptionProperties.getPriceTolerance())
+                .orElseThrow(() -> new InvalidRequestException("faceValue is too large: its points floor for "
+                        + currency + " does not fit a points cost"));
         if (pointsCost < minPointsCost) {
             throw new InvalidRequestException("points cost below the face-value floor: at least " + minPointsCost
                     + " points for " + faceValue.toPlainString() + " " + currency);
@@ -172,7 +182,13 @@ public class RedemptionOptionService {
         if (rate == null) {
             log.warn("No face-value rate for currency of optionId={}", option.getId());
         } else {
-            floor = minPointsCost(option.getFaceValue(), rate, redemptionProperties.getPriceTolerance());
+            OptionalLong computed = minPointsCost(option.getFaceValue(), rate,
+                    redemptionProperties.getPriceTolerance());
+            if (computed.isPresent()) {
+                floor = computed.getAsLong();
+            } else {
+                log.warn("Face-value floor of optionId={} does not fit a points cost", option.getId());
+            }
         }
         return optionMapper.toAdminDto(option, floor,
                 impliedPointsPerUnit(option.getPointsCost(), option.getFaceValue()));
