@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.UUID;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
@@ -154,6 +155,32 @@ class HoldReleaseJobIT extends PostbackItSupport {
 
         assertThat(ledgerTransactions(conversionId, "CONVERSION_REVERSAL_PENDING")).isEqualTo(1);
         assertThat(bitlabsConversion(tx).getVersion()).isEqualTo(reversed.getVersion());
+    }
+
+    /** The unmatched-events gauge counts events between the 90-day lookback and 7 days ago, per network. */
+    @Test
+    void rematch_shouldCountUnmatchedEventsWithinLookbackOnly() {
+        UUID networkId = UUID.randomUUID();
+        String code = "rm" + UUID.randomUUID().toString().replace("-", "").substring(0, 10);
+        jdbcTemplate.update("INSERT INTO lottery.advertiser_networks (id, code, name, adapter_type, secret_ref,"
+                + " platform_margin, hold_days, max_payout_per_conversion) VALUES (?, ?, 'Rematch IT', 'GENERIC', ?,"
+                + " 0.3000, 7, 10.0000)", networkId, code, code);
+        Instant now = clock.instant();
+        insertUnmatchedEvent(networkId, now.minus(Duration.ofDays(1)));    // too recent
+        insertUnmatchedEvent(networkId, now.minus(Duration.ofDays(10)));   // counted
+        insertUnmatchedEvent(networkId, now.minus(Duration.ofDays(89)));   // counted
+        insertUnmatchedEvent(networkId, now.minus(Duration.ofDays(120)));  // outside the lookback
+
+        ConversionRematchService.RematchRunResult result = rematchService.run(now);
+
+        assertThat(result.unmatchedByNetwork()).containsEntry(code, 2L);
+    }
+
+    private void insertUnmatchedEvent(UUID networkId, Instant receivedAt) {
+        String ref = "unmatched-" + UUID.randomUUID();
+        jdbcTemplate.update("INSERT INTO lottery.conversion_events (id, network_id, provider_event_key, conversion_ref,"
+                + " kind, source, signed_amount, received_at) VALUES (?, ?, ?, ?, 'REVERSAL', 'POSTBACK', -1.0000, ?)",
+                UUID.randomUUID(), networkId, "REVERSAL:" + ref, ref, java.sql.Timestamp.from(receivedAt));
     }
 
     private java.util.List<String> historyReasons(UUID conversionId) {

@@ -29,7 +29,9 @@ import java.util.UUID;
  * Nightly re-match sweep (spec 7.6.3): every conversion reference with a REVERSAL/REINSTATEMENT event in the last 90
  * days whose conversion exists is resolved again, each in its own transaction under the reference's advisory lock.
  * Normally {@code NO_CHANGE}; it repairs anything a crash or bug left behind. Also refreshes the gauge
- * {@code postback.unmatched_events} (events older than 7 days without a conversion, per network).
+ * {@code postback.unmatched_events} (events older than 7 days without a conversion, per network). Both queries are
+ * bounded by the same 90-day {@link #LOOKBACK} (index {@code idx_conversion_events_received_at}), so a run never
+ * rescans the whole event history; an unmatched event drops out of the gauge once it is older than the lookback.
  */
 @Slf4j
 @Service
@@ -48,7 +50,7 @@ public class ConversionRematchService {
     private static final String UNMATCHED_SQL = """
             SELECT n.code, count(*) AS events FROM lottery.conversion_events e
             JOIN lottery.advertiser_networks n ON n.id = e.network_id
-            WHERE e.received_at < ?
+            WHERE e.received_at >= ? AND e.received_at < ?
               AND NOT EXISTS (SELECT 1 FROM lottery.conversions c
                               WHERE c.network_id = e.network_id AND c.external_txn_id = e.conversion_ref)
             GROUP BY n.code
@@ -120,13 +122,13 @@ public class ConversionRematchService {
         Map<String, Long> unmatched = new HashMap<>();
         jdbcTemplate.query(UNMATCHED_SQL, rs -> {
             unmatched.put(rs.getString("code"), rs.getLong("events"));
-        }, utc(now.minus(UNMATCHED_AFTER)));
+        }, utc(now.minus(LOOKBACK)), utc(now.minus(UNMATCHED_AFTER)));
         List<MultiGauge.Row<?>> rows = unmatched.entrySet().stream()
                 .<MultiGauge.Row<?>>map(e -> MultiGauge.Row.of(Tags.of("network", e.getKey()), e.getValue()))
                 .toList();
         unmatchedGauge.register(rows, true);
-        unmatched.forEach((network, count) -> log.error("Unmatched postback events older than 7 days network={}"
-                + " count={}", network, count));
+        unmatched.forEach((network, count) -> log.error("Unmatched postback events older than 7 days (within the"
+                + " {}-day lookback) network={} count={}", LOOKBACK.toDays(), network, count));
         return unmatched;
     }
 

@@ -53,3 +53,5 @@ databaseChangeLog:
       file: db/changelog/changeset/026-normalize-profile-country.sql
   - include:
       file: db/changelog/changeset/027-seed-bitlabs-network.sql
+  - include:
+      file: db/changelog/changeset/028-index-conversion-events-received-at.sql
