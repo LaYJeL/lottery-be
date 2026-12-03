@@ -1,7 +1,10 @@
 package com.game.lottery.integration;
 
 import com.game.lottery.enums.RedemptionStatus;
+import com.game.lottery.exception.IdempotencyRequestInProgressException;
 import com.game.lottery.service.idempotency.IdempotencyService;
+import com.game.lottery.service.idempotency.IdempotencyService.Proceed;
+import com.game.lottery.service.idempotency.IdempotencyService.Replay;
 import com.game.lottery.service.ledger.SystemAccounts;
 import com.game.lottery.support.PostbackItSupport;
 import com.jayway.jsonpath.JsonPath;
@@ -25,6 +28,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -45,6 +49,7 @@ class RedemptionFlowIT extends PostbackItSupport {
     private static final Duration PAST_ELIGIBILITY = Duration.ofDays(46);
     private static final int PARALLEL_CREATES = 10;
     private static final long TIMEOUT_SECONDS = 60;
+    private static final String SCOPE = "REDEMPTION_CREATE";
 
     @Autowired
     private IdempotencyService idempotencyService;
@@ -357,11 +362,40 @@ class RedemptionFlowIT extends PostbackItSupport {
         createRedemption(userId, optionId, key)
                 .andExpect(status().isCreated())
                 .andExpect(header().doesNotExist(IdempotencyService.REPLAYED_HEADER));
-        assertThat(jdbcTemplate.queryForObject("SELECT status FROM lottery.idempotency_keys WHERE id = ?",
-                String.class, claimId)).isEqualTo("COMPLETED");
+        // the reclaim gave the claim a new id; the stale claim id is gone
+        assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM lottery.idempotency_keys WHERE id = ?",
+                Long.class, claimId)).isZero();
+        assertThat(jdbcTemplate.queryForObject("SELECT status FROM lottery.idempotency_keys WHERE user_id = ?"
+                + " AND scope = ? AND idem_key = ?", String.class, userId, SCOPE, key)).isEqualTo("COMPLETED");
         createRedemption(userId, optionId, key)
                 .andExpect(status().isCreated())
                 .andExpect(header().string(IdempotencyService.REPLAYED_HEADER, "true"));
+    }
+
+    /**
+     * A request that stalls past the in-progress timeout and fails afterwards must not release the claim that a retry
+     * reclaimed in the meantime: the retry completes, and a further retry replays its response.
+     */
+    @Test
+    void reclaimedClaim_shouldSurviveLateReleaseByTheStalledOriginalRequest() {
+        UUID userId = newUser();
+        String key = newKey();
+        String fingerprint = IdempotencyService.fingerprint("stalled request");
+        Proceed original = (Proceed) idempotencyService.claim(userId, SCOPE, key, fingerprint);
+        clock.advance(Duration.ofMinutes(3));
+        Proceed reclaimed = (Proceed) idempotencyService.claim(userId, SCOPE, key, fingerprint);
+
+        idempotencyService.release(original.claimId());
+        tx.executeWithoutResult(status -> idempotencyService.complete(reclaimed.claimId(), 201, "{}", "/done"));
+
+        assertThat(jdbcTemplate.queryForObject("SELECT status FROM lottery.idempotency_keys WHERE user_id = ?"
+                + " AND scope = ? AND idem_key = ?", String.class, userId, SCOPE, key)).isEqualTo("COMPLETED");
+        assertThat(idempotencyService.claim(userId, SCOPE, key, fingerprint))
+                .isEqualTo(new Replay(201, "{}", "/done"));
+        // the stalled request, had it reached complete instead, would have been rolled back
+        assertThatThrownBy(() -> tx.executeWithoutResult(
+                status -> idempotencyService.complete(original.claimId(), 201, "{}", "/stale")))
+                .isInstanceOf(IdempotencyRequestInProgressException.class);
     }
 
     @Test

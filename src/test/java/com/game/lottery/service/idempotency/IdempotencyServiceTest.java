@@ -18,6 +18,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
@@ -129,7 +130,7 @@ class IdempotencyServiceTest {
 
         assertThatThrownBy(() -> service.execute(userId, SCOPE, KEY, REQUEST, Body.class, this::unexpected))
                 .isInstanceOf(IdempotencyRequestInProgressException.class);
-        verify(jdbcTemplate, never()).update(startsWith("UPDATE lottery.idempotency_keys SET created_at"),
+        verify(jdbcTemplate, never()).update(startsWith("UPDATE lottery.idempotency_keys SET id = ?"),
                 any(Object[].class));
     }
 
@@ -138,17 +139,41 @@ class IdempotencyServiceTest {
         givenInsert(0);
         IdempotencyKey stale = givenExisting(IdempotencyStatus.IN_PROGRESS, IdempotencyService.fingerprint(REQUEST),
                 NOW.minus(Duration.ofMinutes(3)));
-        given(jdbcTemplate.update(startsWith("UPDATE lottery.idempotency_keys SET created_at"), any(Timestamp.class),
-                any(Timestamp.class), eq(stale.getId()), eq(Timestamp.from(NOW.minus(Duration.ofMinutes(2))))))
-                .willReturn(1);
+        ArgumentCaptor<UUID> reclaimId = ArgumentCaptor.forClass(UUID.class);
+        given(jdbcTemplate.update(startsWith("UPDATE lottery.idempotency_keys SET id = ?"), reclaimId.capture(),
+                any(Timestamp.class), any(Timestamp.class), eq(stale.getId()),
+                eq(Timestamp.from(NOW.minus(Duration.ofMinutes(2)))))).willReturn(1);
         given(jdbcTemplate.update(startsWith("UPDATE lottery.idempotency_keys\nSET status"), eq(201), anyString(),
-                eq("/l"), eq(stale.getId()))).willReturn(1);
+                eq("/l"), any(UUID.class))).willReturn(1);
 
         IdempotentResponse<Body> response = service.execute(userId, SCOPE, KEY, REQUEST, Body.class,
                 () -> new Outcome<>(201, new Body("r2", 1), "/l"));
 
         assertThat(response.replayed()).isFalse();
         assertThat(response.body().id()).isEqualTo("r2");
+        // the reclaimed claim has a new id, and the operation completes under that id
+        assertThat(reclaimId.getValue()).isNotEqualTo(stale.getId());
+        verify(jdbcTemplate).update(startsWith("UPDATE lottery.idempotency_keys\nSET status"), eq(201), anyString(),
+                eq("/l"), eq(reclaimId.getValue()));
+    }
+
+    @Test
+    void execute_shouldReleaseOnlyTheReclaimedId_whenReclaimedOperationFails() {
+        givenInsert(0);
+        IdempotencyKey stale = givenExisting(IdempotencyStatus.IN_PROGRESS, IdempotencyService.fingerprint(REQUEST),
+                NOW.minus(Duration.ofMinutes(3)));
+        ArgumentCaptor<UUID> reclaimId = ArgumentCaptor.forClass(UUID.class);
+        given(jdbcTemplate.update(startsWith("UPDATE lottery.idempotency_keys SET id = ?"), reclaimId.capture(),
+                any(Timestamp.class), any(Timestamp.class), eq(stale.getId()), any(Timestamp.class))).willReturn(1);
+
+        assertThatThrownBy(() -> service.execute(userId, SCOPE, KEY, REQUEST, Body.class,
+                () -> { throw new InsufficientPointsException("Not enough available points"); }))
+                .isInstanceOf(InsufficientPointsException.class);
+
+        verify(jdbcTemplate).update("DELETE FROM lottery.idempotency_keys WHERE id = ? AND status = 'IN_PROGRESS'",
+                reclaimId.getValue());
+        verify(jdbcTemplate, never()).update("DELETE FROM lottery.idempotency_keys WHERE id = ? AND status ="
+                + " 'IN_PROGRESS'", stale.getId());
     }
 
     @Test

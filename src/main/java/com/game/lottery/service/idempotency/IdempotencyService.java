@@ -37,6 +37,10 @@ import java.util.regex.Pattern;
  * retry with the same key. A completed key replays the stored response; a key reused for a different request is 422;
  * a key whose request is still running is 409, unless the claim is older than {@code in-progress-timeout} (the
  * original request crashed after its claim committed), in which case it is reclaimed.
+ * <p>
+ * A reclaim gives the row a new id (the claim id is the claim's generation): {@link #complete} and {@link #release}
+ * match on the id, so an original request that only stalled and finishes later can neither release nor complete the
+ * claim its retry now holds.
  */
 @Slf4j
 @Service
@@ -63,7 +67,7 @@ public class IdempotencyService {
             ON CONFLICT (user_id, scope, idem_key) DO NOTHING
             """;
     private static final String RECLAIM_SQL = """
-            UPDATE lottery.idempotency_keys SET created_at = ?, expires_at = ?
+            UPDATE lottery.idempotency_keys SET id = ?, created_at = ?, expires_at = ?
             WHERE id = ? AND status = 'IN_PROGRESS' AND created_at < ?
             """;
     private static final String COMPLETE_SQL = """
@@ -208,13 +212,16 @@ public class IdempotencyService {
         if (!row.getCreatedAt().isBefore(staleBefore)) {
             throw new IdempotencyRequestInProgressException("A request with this idempotency key is in progress");
         }
-        int reclaimed = jdbcTemplate.update(RECLAIM_SQL, Timestamp.from(now),
+        // A new id: the stalled original request still holds the old one and must not touch this claim
+        UUID reclaimId = UUID.randomUUID();
+        int reclaimed = jdbcTemplate.update(RECLAIM_SQL, reclaimId, Timestamp.from(now),
                 Timestamp.from(now.plus(properties.getTtl())), row.getId(), Timestamp.from(staleBefore));
         if (reclaimed != 1) {
             throw new IdempotencyRequestInProgressException("A request with this idempotency key is in progress");
         }
-        log.warn("idempotency key reclaimed userId={} scope={} claimId={}", userId, scope, row.getId());
-        return Optional.of(new Proceed(row.getId()));
+        log.warn("idempotency key reclaimed userId={} scope={} staleClaimId={} claimId={}", userId, scope,
+                row.getId(), reclaimId);
+        return Optional.of(new Proceed(reclaimId));
     }
 
     /** Step 2 of spec 8.1: stores the response in the business transaction. */
@@ -222,7 +229,7 @@ public class IdempotencyService {
     public void complete(UUID claimId, int status, String bodyJson, String location) {
         int updated = jdbcTemplate.update(COMPLETE_SQL, status, bodyJson, location, claimId);
         if (updated != 1) {
-            // The claim vanished (purged) or was completed by a reclaiming request: roll the operation back
+            // The claim vanished (purged) or was reclaimed by a retry (new id): roll the operation back
             throw new IdempotencyRequestInProgressException("The idempotency claim is no longer held");
         }
     }
