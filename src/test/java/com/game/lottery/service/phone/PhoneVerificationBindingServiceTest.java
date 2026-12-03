@@ -33,6 +33,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -191,7 +192,9 @@ class PhoneVerificationBindingServiceTest {
     void overrideByAdmin_shouldReleaseOwnBindingAndClearFlag_whenVerifiedFalse() {
         CurrentUser.set(adminId);
         targetUser(PHONE, true);
-        PhoneVerification binding = activeBinding(userId);
+        PhoneVerification binding = binding(userId);
+        when(phoneVerificationRepository.findByUserIdAndReleasedAtIsNullOrderByVerifiedAtAsc(userId))
+                .thenReturn(List.of(binding));
 
         AdminPhoneVerificationDto result = service.overrideByAdmin(userId, false, "fraud review");
 
@@ -201,8 +204,44 @@ class PhoneVerificationBindingServiceTest {
         verify(phoneVerificationRepository).save(binding);
         verify(userProvisioningService).markPhoneUnverified(userId);
         verify(adminAuditService).record(AdminAuditAction.PHONE_VERIFICATION_OVERRIDE, "USER", userId,
-                new PhoneVerificationSnapshot(true, MASKED), new PhoneVerificationSnapshot(false, MASKED),
-                "fraud review");
+                new PhoneVerificationSnapshot(true, MASKED),
+                new PhoneVerificationSnapshot(false, MASKED, List.of(MASKED)), "fraud review");
+    }
+
+    @Test
+    void overrideByAdmin_shouldReleaseBindingsOfOldNumbersToo_whenVerifiedFalse() {
+        CurrentUser.set(adminId);
+        targetUser("+380671112233", true);
+        PhoneVerification oldNumber = binding(userId);
+        PhoneVerification current = binding(userId);
+        current.setPhoneE164("+380671112233");
+        when(phoneVerificationRepository.findByUserIdAndReleasedAtIsNullOrderByVerifiedAtAsc(userId))
+                .thenReturn(List.of(oldNumber, current));
+
+        service.overrideByAdmin(userId, false, "number reassigned");
+
+        assertThat(oldNumber.getReleasedAt()).isEqualTo(NOW);
+        assertThat(current.getReleasedAt()).isEqualTo(NOW);
+        verify(phoneVerificationRepository).save(oldNumber);
+        verify(phoneVerificationRepository).save(current);
+        verify(adminAuditService).record(AdminAuditAction.PHONE_VERIFICATION_OVERRIDE, "USER", userId,
+                new PhoneVerificationSnapshot(true, "+380*****33"),
+                new PhoneVerificationSnapshot(false, "+380*****33", List.of(MASKED, "+380*****33")),
+                "number reassigned");
+    }
+
+    @Test
+    void overrideByAdmin_shouldReleaseBindings_whenVerifiedFalseAndProfileHasNoPhone() {
+        CurrentUser.set(adminId);
+        targetUser(null, false);
+        PhoneVerification binding = binding(userId);
+        when(phoneVerificationRepository.findByUserIdAndReleasedAtIsNullOrderByVerifiedAtAsc(userId))
+                .thenReturn(List.of(binding));
+
+        service.overrideByAdmin(userId, false, "cleanup");
+
+        assertThat(binding.getReleasedAt()).isEqualTo(NOW);
+        verify(userProvisioningService).markPhoneUnverified(userId);
     }
 
     @Test
@@ -210,12 +249,17 @@ class PhoneVerificationBindingServiceTest {
         CurrentUser.set(adminId);
         targetUser(PHONE, true);
         PhoneVerification foreign = activeBinding(otherUserId);
+        when(phoneVerificationRepository.findByUserIdAndReleasedAtIsNullOrderByVerifiedAtAsc(userId))
+                .thenReturn(List.of());
 
         service.overrideByAdmin(userId, false, "fraud review");
 
         assertThat(foreign.getReleasedAt()).isNull();
         verify(phoneVerificationRepository, never()).save(any());
         verify(userProvisioningService).markPhoneUnverified(userId);
+        verify(adminAuditService).record(AdminAuditAction.PHONE_VERIFICATION_OVERRIDE, "USER", userId,
+                new PhoneVerificationSnapshot(true, MASKED), new PhoneVerificationSnapshot(false, MASKED, List.of()),
+                "fraud review");
     }
 
     private void targetUser(String phone, boolean phoneVerified) {

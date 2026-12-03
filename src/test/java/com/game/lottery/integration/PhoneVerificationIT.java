@@ -163,6 +163,42 @@ class PhoneVerificationIT extends IntegrationTestBase {
     }
 
     @Test
+    void adminOverrideFalse_shouldReleaseOldNumbersToo_soANewOwnerCanVerifyThem() throws Exception {
+        UUID oldOwner = UUID.randomUUID();
+        UUID newOwner = UUID.randomUUID();
+        UUID admin = UUID.randomUUID();
+        String laterPhone = randomPhone();
+        setPhone(oldOwner, phone);
+        override(admin, oldOwner, true, "called the number").andExpect(status().isOk());
+        // The binding of the old number survives the phone change (spec 4.8 step 3)
+        setPhone(oldOwner, laterPhone);
+        override(admin, oldOwner, true, "called the new number").andExpect(status().isOk());
+        setPhone(newOwner, phone);
+        override(admin, newOwner, true, "number recycled")
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error").value("PHONE_ALREADY_IN_USE"));
+
+        override(admin, oldOwner, false, "number reassigned by the carrier").andExpect(status().isOk());
+
+        assertThat(jdbcTemplate.queryForObject("""
+                SELECT count(*) FROM lottery.phone_verifications WHERE user_id = ? AND released_at IS NULL""",
+                Long.class, oldOwner)).isZero();
+        Map<String, Object> audit = jdbcTemplate.queryForMap("""
+                SELECT jsonb_array_length(after_state -> 'releasedPhones') AS released,
+                       (after_state -> 'releasedPhones')::text AS phones
+                FROM lottery.admin_audit_log
+                WHERE action = 'PHONE_VERIFICATION_OVERRIDE' AND entity_id = ? AND reason = ?""",
+                oldOwner, "number reassigned by the carrier");
+        assertThat(audit.get("released")).isEqualTo(2);
+        assertThat((String) audit.get("phones")).contains(phone.substring(0, 4) + "*****" + phone.substring(11))
+                .doesNotContain(phone).doesNotContain(laterPhone);
+        override(admin, newOwner, true, "number recycled")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.phoneVerified").value(true));
+        assertThat(phoneVerified(newOwner)).isTrue();
+    }
+
+    @Test
     void adminOverride_shouldReturn403_whenAdminTargetsThemselves() throws Exception {
         UUID admin = UUID.randomUUID();
         setPhone(admin, phone);

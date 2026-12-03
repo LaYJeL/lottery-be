@@ -1,5 +1,6 @@
 package com.game.lottery.service.phone;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.game.lottery.config.PhoneVerificationProperties;
 import com.game.lottery.dto.admin.AdminPhoneVerificationDto;
 import com.game.lottery.enums.AdminAuditAction;
@@ -29,13 +30,15 @@ import org.springframework.transaction.annotation.Transactional;
 import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
 /**
  * "One active account per phone number" (spec 4.8 steps 3 and 6). A binding is created on a successful OTP confirm
  * or by an admin override, and is <b>not</b> released when the user changes their phone (that would free the number
- * for a second, debt-evading account); only an admin releases one.
+ * for a second, debt-evading account); only an admin releases bindings, all of a user's at once.
  */
 @Slf4j
 @Service
@@ -94,7 +97,9 @@ public class PhoneVerificationBindingService {
 
     /**
      * Admin override (spec 4.8 step 6): {@code verified = true} binds the user's current profile phone and sets the
-     * flag, {@code false} clears the flag and releases the user's active binding of that number. Audited.
+     * flag, {@code false} clears the flag and releases <b>all</b> active bindings of the user, including numbers the
+     * user no longer has in the profile (otherwise a recycled old number would stay bound with no way to free it).
+     * Audited; the after-snapshot lists the released numbers masked.
      */
     @Transactional
     public AdminPhoneVerificationDto overrideByAdmin(UUID targetUserId, boolean verified, String reason) {
@@ -113,32 +118,39 @@ public class PhoneVerificationBindingService {
         String maskedPhone = PhoneNumbers.mask(phone.orElse(profile.getPhone()));
         boolean before = user.getChecklist().isPhoneVerified();
 
+        PhoneVerificationSnapshot after;
         if (verified) {
             String phoneE164 = phone.orElseThrow(
                     () -> new InvalidRequestException("The user has no valid phone number to verify"));
             bind(phoneE164, targetUserId, PhoneVerificationMethod.ADMIN, adminId);
             userProvisioningService.markPhoneVerified(targetUserId);
+            after = new PhoneVerificationSnapshot(true, maskedPhone);
         } else {
-            phone.ifPresent(phoneE164 -> release(phoneE164, targetUserId, adminId));
+            List<String> released = releaseAll(targetUserId, adminId);
             userProvisioningService.markPhoneUnverified(targetUserId);
+            after = new PhoneVerificationSnapshot(false, maskedPhone, released);
         }
 
         adminAuditService.record(AdminAuditAction.PHONE_VERIFICATION_OVERRIDE, ENTITY_TYPE_USER, targetUserId,
-                new PhoneVerificationSnapshot(before, maskedPhone), new PhoneVerificationSnapshot(verified, maskedPhone),
-                reason);
+                new PhoneVerificationSnapshot(before, maskedPhone), after, reason);
         log.info("Phone verification override userId={} verified={} adminId={}", targetUserId, verified, adminId);
         return new AdminPhoneVerificationDto(targetUserId, maskedPhone, verified);
     }
 
-    private void release(String phoneE164, UUID userId, UUID releasedBy) {
-        phoneVerificationRepository.findByPhoneE164AndReleasedAtIsNull(phoneE164)
-                .filter(binding -> binding.getUserId().equals(userId))
-                .ifPresent(binding -> {
-                    binding.setReleasedAt(Instant.now(clock));
-                    binding.setReleasedBy(releasedBy);
-                    phoneVerificationRepository.save(binding);
-                    log.info("Phone binding released userId={} phone={}", userId, PhoneNumbers.mask(phoneE164));
-                });
+    /** Releases every active binding of the user; returns the released numbers, masked. */
+    private List<String> releaseAll(UUID userId, UUID releasedBy) {
+        Instant now = Instant.now(clock);
+        List<String> released = new ArrayList<>();
+        for (PhoneVerification binding : phoneVerificationRepository
+                .findByUserIdAndReleasedAtIsNullOrderByVerifiedAtAsc(userId)) {
+            binding.setReleasedAt(now);
+            binding.setReleasedBy(releasedBy);
+            phoneVerificationRepository.save(binding);
+            String masked = PhoneNumbers.mask(binding.getPhoneE164());
+            released.add(masked);
+            log.info("Phone binding released userId={} phone={}", userId, masked);
+        }
+        return released;
     }
 
     private static void requireSameUser(PhoneVerification binding, UUID userId) {
@@ -147,7 +159,15 @@ public class PhoneVerificationBindingService {
         }
     }
 
-    /** Audit snapshot: flag and masked phone only. */
-    record PhoneVerificationSnapshot(boolean phoneVerified, String phone) {
+    /**
+     * Audit snapshot: flag and masked phone; {@code releasedPhones} (masked, omitted when {@code null}) lists the
+     * bindings an override to {@code false} released.
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    record PhoneVerificationSnapshot(boolean phoneVerified, String phone, List<String> releasedPhones) {
+
+        PhoneVerificationSnapshot(boolean phoneVerified, String phone) {
+            this(phoneVerified, phone, null);
+        }
     }
 }
