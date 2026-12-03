@@ -5,6 +5,7 @@ import com.game.lottery.enums.TransactionType;
 import com.game.lottery.model.Transaction;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -17,6 +18,8 @@ import java.util.UUID;
 
 @Repository
 public interface TransactionRepository extends JpaRepository<Transaction, UUID> {
+    /** Fetches the payment method with each row: the DTO mapping runs outside a transaction (open-in-view off). */
+    @EntityGraph(attributePaths = "paymentMethod")
     Page<Transaction> findByWalletId(UUID walletId, Pageable pageable);
 
     Page<Transaction> findByWalletIdAndType(UUID walletId, TransactionType type, Pageable pageable);

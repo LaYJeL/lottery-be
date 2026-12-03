@@ -36,11 +36,18 @@ dependencies {
     implementation("org.springframework.boot:spring-boot-starter-data-jpa")
     implementation("org.springframework.boot:spring-boot-starter-cache")
     implementation("com.github.ben-manes.caffeine:caffeine")
+    implementation("org.springframework.boot:spring-boot-starter-actuator")
+
+    // Scheduling lock (6.x = Spring Boot 3.3 line) and rate limiting
+    implementation("net.javacrumbs.shedlock:shedlock-spring:6.10.0")
+    implementation("net.javacrumbs.shedlock:shedlock-provider-jdbc-template:6.10.0")
+    implementation("com.bucket4j:bucket4j_jdk17-core:8.14.0")
 
     // MapStruct
     implementation("org.mapstruct:mapstruct:$mapstructVersion")
 
-    runtimeOnly("org.postgresql:postgresql")
+    // compile scope: persistence/PgErrors reads PSQLException details (spec 4.5)
+    implementation("org.postgresql:postgresql")
     compileOnly("org.projectlombok:lombok")
     annotationProcessor("org.projectlombok:lombok")
     annotationProcessor("org.mapstruct:mapstruct-processor:$mapstructVersion")

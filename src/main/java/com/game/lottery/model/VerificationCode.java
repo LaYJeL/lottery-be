@@ -4,6 +4,7 @@ import com.game.lottery.enums.VerificationType;
 import jakarta.persistence.*;
 import lombok.*;
 
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.UUID;
 
@@ -36,8 +37,17 @@ public class VerificationCode {
     @Builder.Default
     private Integer attempts = 0;
 
+    /** Legacy {@code TIMESTAMP} column written from {@code LocalDateTime.now()}; compare in that type (spec 4.8). */
     @Column(name = "created_at", nullable = false)
     private LocalDateTime createdAt;
+
+    /** Normalized number the code was sent to; confirmation requires the profile phone to still match it. */
+    @Column(name = "phone_e164", length = 16)
+    private String phoneE164;
+
+    /** Set when the code is used or superseded; rows are kept as the durable send counter (no delete). */
+    @Column(name = "consumed_at")
+    private Instant consumedAt;
 
     @PrePersist
     void prePersist() {

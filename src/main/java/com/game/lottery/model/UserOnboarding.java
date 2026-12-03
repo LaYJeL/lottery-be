@@ -2,6 +2,7 @@ package com.game.lottery.model;
 
 import jakarta.persistence.*;
 import lombok.*;
+import org.hibernate.annotations.DynamicUpdate;
 
 import java.util.UUID;
 
@@ -11,6 +12,7 @@ import java.util.UUID;
 @AllArgsConstructor
 @Builder
 @Entity
+@DynamicUpdate
 @Table(name = "user_onboardings", schema = "lottery")
 public class UserOnboarding extends Auditable {
 

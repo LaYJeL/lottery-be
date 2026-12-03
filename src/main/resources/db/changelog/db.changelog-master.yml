@@ -33,3 +33,25 @@ databaseChangeLog:
       file: db/changelog/changeset/016-seed-additional-competitions.yml
   - include:
       file: db/changelog/changeset/017-fix-account-level-tiers.sql
+  - include:
+      file: db/changelog/changeset/018-create-shedlock.sql
+  - include:
+      file: db/changelog/changeset/019-create-points-ledger.sql
+  - include:
+      file: db/changelog/changeset/020-create-networks-offers-clicks.sql
+  - include:
+      file: db/changelog/changeset/021-create-conversions-and-events.sql
+  - include:
+      file: db/changelog/changeset/022-create-redemptions.sql
+  - include:
+      file: db/changelog/changeset/023-create-idempotency-keys.sql
+  - include:
+      file: db/changelog/changeset/024-create-admin-audit-log.sql
+  - include:
+      file: db/changelog/changeset/025-harden-phone-verification.sql
+  - include:
+      file: db/changelog/changeset/026-normalize-profile-country.sql
+  - include:
+      file: db/changelog/changeset/027-seed-bitlabs-network.sql
+  - include:
+      file: db/changelog/changeset/028-index-conversion-events-received-at.sql

@@ -1,0 +1,533 @@
+# Offerwall MVP — implementation notes
+
+Decisions taken while implementing `OFFERWALL_MVP_SPEC.md` (rev 2) where the spec was ambiguous or did not fit the real
+code. The API contract is unchanged by every item below.
+
+## BE-1a (spec 13 / BE-1 items 1–5)
+
+* 2026-12-02 — `ForwardedHeadersGuard` (4.3): besides refusing `native` with a blank / `^$` / default internal-proxies
+  regex (Boot's and Tomcat's `RemoteIpValve` defaults are both compared), it also refuses
+  `server.forward-headers-strategy=framework` (Spring's `ForwardedHeaderFilter` trusts X-Forwarded-* from every client,
+  so it can never be safe), and when the strategy is unset it treats a detected cloud platform (Boot auto-enables
+  forwarded headers on e.g. Kubernetes) as `native`. Implemented as a `@PostConstruct` component so the context fails
+  before the server accepts traffic.
+* 2026-12-02 — `docker-compose.yml`: the backend keeps mapping `SPRING_DATASOURCE_USERNAME/PASSWORD` from
+  `POSTGRES_USER/POSTGRES_PASSWORD` (they must match the `db` container). The new `SPRING_DATASOURCE_USERNAME/PASSWORD`
+  entries in `.env.example` are for running the backend outside compose.
+* 2026-12-02 — Realm template (4.7): `lottery-frontend` already has the `basic` default client scope whose
+  `auth_time` mapper puts `auth_time` into access tokens (Keycloak 26.4.7), so item 7 needed no change; still to be
+  confirmed in the joint smoke test. The service account's empty `credentials: []` was removed too, so the guard test
+  can literally reject "any `credentials` array". The audience mapper is added without a fixed `id` (Keycloak assigns
+  one). The local admin lives in `keycloak/lottery-users-0.json.example` → copy to the git-ignored
+  `keycloak/import/lottery-users-0.json`.
+* 2026-12-02 — Not verifiable in this environment: a fresh `docker-compose up` Keycloak import (keys and
+  `lottery-backend` secret generated, admin from the users file). Ops must still rotate keys/secret/admin in every
+  non-local realm (go-live checklist).
+* 2026-12-02 — `RoleSecurityTest` had a second root cause besides the missing `CorsConfig`: Boot's
+  `TestTypeExcludeFilter` skips nested classes of test classes during component scanning, so its nested
+  `TestController` was never registered (404). Slice tests with nested probe controllers now `@Import` them explicitly.
+  `@ControllerSliceTest` exposes `value`/`controllers` as aliases of `@WebMvcTest#controllers`.
+* 2026-12-02 — `ClockConfig` and `SecurityProperties` (`app.security`) were pulled forward from BE-1 item 7 / section 10
+  because `ReauthGuard` needs them. `ReauthGuard` treats an unparseable `auth_time` like a missing one (fail closed).
+* 2026-12-02 — `GlobalExceptionHandler`: the existing `MethodArgumentNotValidException` handler now keys class-level
+  `ObjectError`s by object name instead of failing with a `ClassCastException` (field-error message format unchanged).
+  For 5xx `ApiException`s the client message is the existing generic text and details go to the ERROR log.
+  `HttpRequestMethodNotSupportedException` responses also carry an `Allow` header. Spring Security's URL-rule denials
+  (filter level) keep Spring's default empty 401/403 bodies; the JSON `FORBIDDEN`/`UNAUTHORIZED` bodies apply to
+  exceptions raised inside handler invocation (method security).
+* 2026-12-02 — Legacy freeze (4.1/4.2): `CompetitionService.joinCompetition` calls `WalletService.spendForCompetition`
+  for **every** competition, including free ones (fee 0). A literal "always" guard on the paid flag would make free
+  competitions unjoinable even with `free-competitions-enabled=true`. Chosen reading: `spendForCompetition` throws
+  `FeatureDisabledException("competitions")` unless the paid flag is on **or** the amount is exactly zero (a zero fee
+  moves no money; negative or null amounts still require the paid flag). Free entry stays gated by
+  `requireEntryEnabled`. In `submitEntry` the competition comes from the loaded entry, so `requireEntryEnabled` runs
+  right after the entry lookup (before the entry status checks).
+* 2026-12-02 — Test support pulled forward: `support/IntegrationTestBase` (+ `MutableClock`, which follows the system
+  clock until pinned/advanced and is reset after each test) is used by `LegacyFreezeIT` and
+  `GamificationClaimConcurrencyIT`. The ledger-integrity `@AfterEach` assertion and the verification-code cleanup cron
+  property are left as a TODO for the stage that adds the ledger / phone hardening.
+* 2026-12-02 — `claimReward` fix (4.6): `persistence/LockTimeouts` and `DbProperties` (`app.db`) were pulled forward
+  from BE-1 item 7 because step 3 of 4.6 starts with `LockTimeouts.apply()`. A missing progress row still throws the
+  existing `TaskProgressNotFoundException` (404), as before. `GamificationClaimConcurrencyIT` makes the race
+  deterministic (the first claim holds its transaction open until `pg_stat_activity` shows the second claim waiting on
+  a lock) and proves the shared task row is not locked (user B's claim completes while user A's claim transaction is
+  still open; with a `join fetch` lock query it fails with a lock timeout — checked by mutation).
+* 2026-12-02 — Status after BE-1a: full suite 128 tests, 7 failing — exactly the pre-existing baseline failures
+  (`CompetitionEntryApprovalTest` ×4: seed uses `COMPLETED`; `UserFlowIntegrationTest` ×2 (both packages) and
+  `UserProvisioningCacheTest` ×1: no DB on `localhost:5434`). `RoleSecurityTest` is fixed (3/3). Remaining BE-1 work
+  (items 6–10): Liquibase 018–027 + entities/repositories/enums, `SchedulingConfig`, `WebPagingConfig`, `PgErrors`,
+  `AdminAuditService` + audit-log endpoint, rate-limit infrastructure + `RateLimitProperties` and the other section-10
+  properties classes, phone verification hardening / country (4.8, 4.9), ledger core and `PointsController`, and
+  their tests (`LedgerSchemaIT`, `LedgerConcurrencyIT`, `PhoneVerificationIT`, `ForwardedHeaderSpoofIT`, ...).
+
+## FE-a (spec 11, 13 / FE items 1–2) — `lottery-fe`
+
+* 2026-12-02 — Admin routes (11.5) need modules to lazy-load, so FE-a adds placeholder pages under
+  `src/pages/admin/` (each renders the shared `components/admin/AdminLayout` + `AdminNav` with an empty state). Their
+  bodies, `ConversionReviewTable`, `NetworkFormModal` etc. and the admin tests are FE item 3 (stage FE-b).
+* 2026-12-02 — `components/ui/Modal`: the old `maxWidth` prop (no callers) is replaced by `size: 'sm'|'md'|'lg'|'xl'`.
+  It is a bottom sheet below `sm` and centred above, and only the top-most open modal reacts to Tab/Escape (module-level
+  stack), so stacked modals keep their own focus trap. `ProfileEditModal` was moved onto it, because it was a hand-made
+  overlay without a focus trap.
+* 2026-12-02 — CSP meta (11.2): `frame-src 'self' %VITE_KEYCLOAK_URL% https://web.bitlabs.ai`. Vite substitutes the
+  variable at build time. When it is unset, Vite warns and leaves the literal `%VITE_KEYCLOAK_URL%`, which browsers
+  ignore as an invalid source. That is harmless today because keycloak-js runs with `checkLoginIframe: false` and no
+  silent-SSO iframe. `.env.example` documents that the variable feeds the CSP.
+* 2026-12-02 — i18n (11.7): every listed key exists in en/ru/ua. Keys the pages needed beyond the list were added
+  under the same namespaces, with the same key set in all three locales: `nav.brand/menu/main`, `navbar.login`,
+  `common.close/copy/viewAll/...`, profile form labels, `points.*` progress texts, and a new `dashboard` namespace. The
+  locales test checks key-set parity for all 14 top-level namespaces (the 11 listed plus `navbar`, `dashboard` and
+  `countries`) and that every ISO code has a ru country name. In ru/ua, "pts" is rendered as "б." (баллы / бали). The brand string is now the translated
+  `nav.brand` instead of the hard-coded Navbar text. The existing `LanguageSwitcher` is unchanged and still offers
+  EN/UA only.
+* 2026-12-02 — Profile (4.8/4.9, 11.6): `PUT /users/me` includes `phoneNumber` only when it differs from the stored
+  phone. Re-sending an unchanged phone would otherwise trip `REAUTH_REQUIRED` on every name edit. `REAUTH_REQUIRED`
+  shows an inline re-auth block in the modal (`keycloak.login({prompt:'login'})`). A stored country that is not an
+  ISO alpha-2 code (legacy free text) is treated as "not set": the select starts empty and the info card shows
+  `profile.notSet`.
+* 2026-12-02 — Legacy hiding (11.6): besides the listed items, these are also hidden behind
+  `VITE_FEATURE_LEGACY_MONEY`: the `ProfileStats` competition-entries row, the competition/deposit items in
+  `ReputationBenefits`, and the payment-method item in `VerificationStatus`, because each points to a hidden
+  feature. The legacy dashboard was moved unchanged to `pages/LegacyDashboardPage.tsx`. `DashboardPage` renders it
+  when the flag is on and the new points dashboard otherwise, so the legacy `/dashboard` API is never called with the
+  flag off.
+* 2026-12-02 — Redeem (11.6): the order of an option's disabled reason is `insufficient` (available < cost), then
+  `capRemaining` (cost > min(remainingDaily, remainingWeekly)), then `notEligible`. Missing eligibility (loading or
+  failed) disables the options; the backend re-checks anyway. The idempotency key is created when the confirm modal
+  opens (inner component keyed per opening) and replaced after a success. `getMyRedemptions` sends no `sort`
+  parameter, as written in 11.4 (the backend default order applies). The "next reward" progress targets the cheapest
+  option that costs more than the available balance; with no options it targets `minRedemptionPoints`.
+* 2026-12-02 — UX: the progress bars use a native `<progress>` styled with Tailwind pseudo-element variants, which
+  avoids inline width styles (CLAUDE.md). The skeletons use Tailwind `motion-safe:animate-pulse` instead of the
+  existing `ui/Skeleton`, so loaders respect reduced motion. New keyframes (`fade-in`, `scale-in`, `slide-up`) are
+  `@theme` tokens used only through `motion-safe:`.
+
+## FE-b (spec 11.6 admin pages, 12.4, 13 / FE items 3–4) — `lottery-fe`
+
+* 2026-12-02 — Conversion review actions follow the 8.4 table rather than the shorter wording in 11.6:
+  `UNDER_REVIEW` → Credit / Reject; `reviewRequired` **and** status `PENDING`/`APPROVED` → Apply reversal / Dismiss.
+  A flagged row in any other state shows no action, because the backend would answer 409 `INVALID_CONVERSION_STATE`.
+  The queue filter is one select: "Needs review" (default, `needsReview=true`), each status (`status=`), or "All"
+  (neither parameter). The two parameters are never combined. The reason column shows `reviewReason`, falling back to
+  `reversalReason`.
+* 2026-12-02 — Admin forms show the backend detail for `VALIDATION_FAILED` (`getAdminApiErrorMessage` →
+  `admin.validationFailedDetail`, "Please check the form fields: {detail}"). The price floor, margin and hold bounds
+  and the network-config checks all share that one code, so only the message tells the admin what to fix (11.6
+  "server errors (price floor) inline"). Every other code, and every user-facing page, keeps `getApiErrorMessage`.
+* 2026-12-02 — Offers, "show `maxRewardPoints` returned by the API after save": the FE cannot compute the maximum
+  (server-side `RewardCalculator` with the network margin/currency), so the success toast shows the returned value
+  (`admin.offers.savedWithMax`). The table shows reward vs. maximum per row, and the edit form shows the stored
+  maximum as a hint under the reward field. The create form says the maximum appears after saving.
+* 2026-12-02 — Network form: the TOKEN-without-allowed-IPs message is a non-blocking hint ("client hint, server
+  enforces"). The allowed-IP check does block submit: each line must be a literal IPv4 address (regex) or IPv6 address
+  (validated by the WHATWG URL parser, no DNS lookup), with an optional `/prefix` (≤ 32 or ≤ 128). Margin is
+  edited as a percent (`0.3` is shown as `30`, via `Math.round(f * 10000) / 100`) and sent with
+  `Math.round(p * 100) / 10000` (11.1). The form leaves the GENERIC parameter names empty (spec example values are
+  placeholders only) and defaults `signatureMode` to `HMAC_SHA256`. A BITLABS network sends `postbackConfig: null`.
+* 2026-12-02 — Redemption options: a new option starts with `active = false`, like the column default in 022. The
+  edit form shows the stored `minPointsCost` only while face value and currency are unchanged, because the floor is
+  computed from them on the server. The implied rate `pointsCost / faceValue` is computed live.
+* 2026-12-02 — Redemptions: the phone override only sets `verified: true`. The action appears only when
+  `phoneVerified = false` (11.6), with a required reason of ≤ 500 characters. Client max lengths follow the 022 columns
+  (voucher 512, reference 255, admin note 1000, rejection reason 500). Revealed voucher codes (`GET
+  /admin/redemptions/{id}`) are kept only in page state. The admin status labels use new `admin.redemptions.statuses.*`
+  and `admin.conversions.statuses.*` keys (Pending/Approved/…) instead of the user-facing `redemption.status.*` wording
+  ("In review"/"Completed").
+* 2026-12-02 — i18n: the admin pages needed keys beyond the 11.7 list (`admin.actions/edit/editItem/filterAll/
+  noValue/statusActive/statusInactive/validationFailedDetail`, `admin.validation.*`, table and empty-state texts). They
+  were added with identical key sets and placeholders in en/ru/ua. `locales.test.ts` now also checks that every quoted
+  i18n key literal and every template-key prefix in the non-test sources exists in `en.json`. The check was confirmed
+  to fail when a key is missing.
+* 2026-12-02 — Build: the new translations pushed the app chunk past Vite's 500 kB advisory limit (496 → 509 kB).
+  `vite.config.ts` now puts all `node_modules` into one `vendor` chunk (app chunk 181 kB, vendor 328 kB). Rollup's
+  virtual `\0` helper modules go into that chunk too, so the vendor chunk never imports back from the app chunk. A
+  first attempt that split React / Keycloak / i18n into separate chunks failed at runtime (`createContext` of
+  undefined) and was dropped. The final build was checked in headless Chrome: the app boots and starts the Keycloak
+  check-sso redirect.
+* 2026-12-02 — Status after FE-b: `npx vitest run` passes 151 tests in 27 files (39 at the original baseline, 111
+  after FE-a). `npx tsc -b` and `npx eslint .` are clean, and `npm run build` succeeds. Its only warning is the known
+  unset `%VITE_KEYCLOAK_URL%` in `index.html` (FE-a note). Not done here: FE item 5, the joint smoke test against BE-2
+  (needs the BE-2 endpoints, Keycloak and a BitLabs tunnel).
+
+## FE-fix (review findings on FE-a/FE-b) — `lottery-fe`
+
+* 2026-12-03 — No contract change: the review found the FE matching the implemented BE (paths, methods, fields,
+  enums, paging), so no FE type or service was changed to follow the BE.
+* 2026-12-03 — Network failure and idempotency (8.1, 11.6): Chrome and Edge reject a dropped connection with
+  `TypeError('Failed to fetch')`, and `authenticatedFetch` turned that into the maintenance page, which unmounted
+  `RedeemConfirmModal` and lost its key. A request that carries `X-Idempotency-Key` (today only
+  `POST /redemptions`) now rethrows without maintenance mode, so the modal shows its inline error and the retry
+  reuses the key. Other requests keep the legacy behaviour, and 503 still triggers maintenance on every request, as
+  2.12 and 11.4 require. `newIdempotencyKey` falls back to a `crypto.getRandomValues` UUID v4 when
+  `crypto.randomUUID` is missing (insecure context such as plain http on a LAN host).
+* 2026-12-03 — Admin queues (redemptions, conversions): when an action empties the last page after page 0, the
+  refresh returns `content: []` with a lower `totalPages`. `hooks/usePageClamp` then moves to the last page and shows a
+  loader rather than the empty state. Decision buttons are disabled while the list reloads. `useApiQuery` is
+  unchanged and still keeps the previous data, so other pages do not flash a skeleton on paging. After a refresh
+  removes the row button that opened a dialog, focus moves to the page heading: the `PageHeader` `h1` has
+  `tabIndex=-1` and `data-focus-fallback`. `Modal` uses the same fallback when the opener is already disconnected on
+  close. It saves body `overflow` once per modal stack, so stacked modals may close in any order.
+* 2026-12-03 — Network form bounds: the server range (`app.points.min-margin`/`max-margin`, `min-hold-days`, max 180)
+  is config, and no endpoint exposes it. The form shows the documented defaults (20–50 %, 7–180 days) as field
+  hints. The client checks stay looser (0 to under 100 %, 1–180 days), and the server decides with
+  `VALIDATION_FAILED`.
+* 2026-12-03 — Smaller fixes:
+  * `LanguageSwitcher` takes `variant: 'floating' | 'inline'` (Tailwind classes) instead of the `style` override the
+    Navbar passed.
+  * The points dashboard shows an `ErrorState` with retry when `GET /users/me` fails.
+  * Secondary dates and ids use `text-slate-400` for 4.5:1 contrast.
+  * The new forms' placeholders come from i18n: `profile.phonePlaceholder`, `profile.codePlaceholder`,
+    `admin.urlPlaceholder`, `admin.offers.countriesPlaceholder`, `admin.networks.signatureParamPlaceholder`, plus
+    `admin.networks.marginHint` and `holdDaysHint`, in en/ru/ua.
+* 2026-12-03 — Not changed: `/status` (`HomePage`) still shows the legacy hard-coded hero copy ("BIG WIN LOTTERY").
+  11.5 lists `/status` as unchanged and the page has no nav link, so neutral i18n copy is left for a follow-up. The
+  hard-coded placeholders in the legacy wallet, competition and task modals are also untouched (legacy code).
+* 2026-12-03 — Status after FE-fix: `npx vitest run` passes 162 tests in 28 files. `npx tsc -b` and `npx eslint .` are
+  clean, and `npm run build` succeeds with only the known `%VITE_KEYCLOAK_URL%` warning. FE item 5 (joint smoke test
+  against the BE with Keycloak and a BitLabs tunnel) is still not done.
+
+## BE-1b (spec 13 / BE-1 items 6–10)
+
+* 2026-12-02 — Changesets 018–025 and 027 are the spec SQL (5.2–5.11) verbatim. 026 (4.9) is generated from a
+  name/code table: English and Ukrainian country names plus the lower-case alpha-2 code itself (`'ua'` → `UA`),
+  matched on `lower(trim(country))`; everything that is then still not `^[A-Z]{2}$` becomes `NULL`. Its header comment
+  avoids quotes and semicolons (Liquibase formatted-SQL splitting).
+* 2026-12-02 — `spring.jpa.hibernate.ddl-auto=validate` is set in `IntegrationTestBase` (12.3 recommendation). It
+  passes for every entity, legacy tables included, so it stays on.
+* 2026-12-02 — `org.postgresql:postgresql` moved from `runtimeOnly` to `implementation`: `persistence/PgErrors` reads
+  the constraint name and SQL state from `PSQLException` (4.5).
+* 2026-12-02 — `application.yml` gets `app.phone-verification.cleanup-cron`
+  (`${APP_PHONE_VERIFICATION_CLEANUP_CRON:0 10 4 * * *}`). 4.8 step 4 names the job but section 10 has no property
+  for it; ITs disable it with `-` like the other crons.
+* 2026-12-02 — `PostbackSourceAllowlist` (10.3, "reloaded every 60 s and after any network save") reloads lazily: the
+  first lookup after the snapshot is 60 s old reloads it, and `reload()` is public for BE-2's network-save hook. There
+  is no extra scheduled job. A failed reload keeps the previous snapshot. Entries that are not literal IPs/CIDRs
+  (including IPv4 octets > 255) are skipped, so `IpAddressMatcher` never does a DNS lookup.
+* 2026-12-02 — Rate limiting: a `USER` policy on an anonymous request keys by the client IP. An unknown policy name in
+  `@RateLimited` throws `IllegalStateException` (a programming error; the controller tests catch it). The send
+  endpoint has no in-memory bucket, because 4.8 step 4 makes its caps durable; confirm has `@RateLimited("otp-confirm")`.
+* 2026-12-02 — Phone verification (4.8):
+  * Pre-existing bug fixed: the old confirm incremented `attempts` and then threw inside the same `@Transactional`, so
+    the increment was rolled back and wrong guesses were never counted. Confirm now uses
+    `noRollbackFor = InvalidVerificationCodeException.class`, so attempt counts and consumption are committed.
+  * The phone binding insert uses `INSERT ... ON CONFLICT (phone_e164) WHERE released_at IS NULL DO NOTHING` and then
+    re-reads the winner. A unique violation would abort the surrounding PostgreSQL transaction.
+  * Sends are serialized per user by the profile row lock, and per number by
+    `pg_advisory_xact_lock(hashtextextended('phone-send:'||phone, 0))`, so concurrent sends cannot slip past the
+    durable caps.
+  * `smsService.sendSms` still runs inside the send transaction (P0 has only the mock and disabled senders). A real
+    provider (Q1) should move it to after-commit.
+  * The masked phone always uses 5 stars (`+380*****67`), so the mask does not reveal the number's length.
+  * Missing users in the verification and override flows now throw the existing `UserNotFoundException` (404).
+  * The legacy `PhoneVerificationDto` / `PhoneVerificationRequest` DTOs are kept: the (already failing, DB-less)
+    `UserFlowIntegrationTest`s still reference them. The deleted endpoint, services and test are listed in 4.8 step 5.
+  * A phone change (`PUT /api/v1/users/me`) goes through `ReauthGuard`. Re-submitting the same number in another
+    format only stores the normalized E.164 form and keeps the verification.
+* 2026-12-02 — Country (4.9): `UserUpdateRequest.country` accepts blank as well as `^[A-Z]{2}$`. Blank clears the
+  country (stored as `NULL`), which matches the old "blank means none" behaviour of the profile form.
+* 2026-12-02 — Ledger pre-checks (6.3): `LedgerServiceImpl` rejects a posting that would make PENDING, AVAILABLE or
+  RESERVED negative, or DEBT positive, with `InsufficientPointsException`. A posting that touches AVAILABLE or DEBT and
+  would leave debt together with a positive AVAILABLE (I4) throws `LedgerInvariantViolationException` (500).
+  The builder's own checks (L6 `ACCOUNT_RESTRICTED` / `INSUFFICIENT_POINTS`, L7 `USER_HAS_DEBT`) run first.
+* 2026-12-02 — `ForwardedHeaderSpoofIT`: BE-1 has no postback endpoint, so the IT calls a test-only probe under
+  `/api/public/test-probe/client-ip` (nested in the IT and `@Import`ed). The probe returns `request.getRemoteAddr()`
+  and the allowlist decision. Both required configurations keep `127.0.0.1` (not allowlisted) despite a spoofed
+  `X-Forwarded-For: 18.199.243.90`. A third, positive-control context trusts `127\.0\.0\.1` as a proxy and shows the
+  forwarded IP is used, which proves the scenarios can fail. TODO(BE-2): replace the probe call with a signed BitLabs
+  postback and assert 403 `REJECTED_IP`.
+* 2026-12-02 — `LedgerConcurrencyIT` builds the debt-300 state through the real ledger operations (L1, L2, L6, L4 on
+  repository-saved conversions and redemptions), because BE-1 has no postback or redemption services yet. It repeats
+  the concurrent L2 / L8 race 5 times.
+* 2026-12-02 — Status after BE-1b: the full suite runs 282 tests with 7 failures. These are exactly the pre-existing
+  baseline failures (`CompetitionEntryApprovalTest` ×4, `UserFlowIntegrationTest` ×2, `UserProvisioningCacheTest` ×1;
+  causes as in BE-1a). `VerificationCodeServiceTest` was deleted with its service (4.8 step 5).
+  * Boot check: the jar was started against an empty local PostgreSQL on 5434 with only `SPRING_DATASOURCE_PASSWORD`
+    set. Liquibase applied 018–027 (14 changesets), `/actuator/health` returned `UP` and `/api/v1/points/balance`
+    returned 401.
+  * Not verified here: a fresh Keycloak import (no Keycloak run in this environment, unchanged since BE-1a).
+
+## BE-2a (spec 13 / BE-2 items 1–4)
+
+* 2026-12-02 — Network admin (9.2): a duplicate `secretRef` is rejected with 400 `VALIDATION_FAILED` (the spec says
+  only "rejected"); a duplicate `code` is 409 `NETWORK_ALREADY_EXISTS`. Both are checked before the insert and mapped
+  from `uk_advertiser_networks_*` on a race. `platformMargin` and `maxPayoutPerConversion` are normalized to scale 4
+  (`HALF_UP`) before the bounds checks; `maxPayoutPerConversion` must also fit `DECIMAL(19,4)`.
+  * Extra GENERIC config rules (to keep the adapter unambiguous): with a `statusParam`, `approvedValues` must not be
+    empty; status values are 1–64 characters and the three lists are pairwise disjoint (case-insensitive); `null`
+    lists are stored as empty lists.
+  * `PostbackSourceAllowlist.reload()` runs after commit (transaction synchronization), or immediately when no
+    transaction is active, so a rolled-back save never changes the allowlist.
+  * `stats` is one grouped query over conversions with `created_at` in the last 90 days (`Clock`), rate scale 4.
+* 2026-12-02 — Offers and clicks: optional offer fields default as documented on `CreateOfferRequest`
+  (`maxConversionsPerClick` 1, `active` true, `sortOrder` 0). The admin list shows `maxRewardPoints = 0` when the
+  network's currency was later removed from `app.points.points-per-unit` (instead of failing the whole page). The click
+  id comes from `Click`'s `@PrePersist` (Hibernate calls it before the assigned-id check); `GenericPostbackIT` covers
+  it through the real click endpoint.
+* 2026-12-02 — `@RateLimited` is already on the new controllers (offers/providers `read`, click `click`, offerwall URL
+  `offerwall`, postback `postback`), as listed in 9.2/10.3. Item 7 of BE-2 (the remaining annotations) stays in BE-2b.
+* 2026-12-02 — Offerwall identity (7.4): the insert is `ON CONFLICT DO NOTHING` **without** a conflict target. With
+  `ON CONFLICT (user_id, network_id)` a collision on `uk_offerwall_identities_uid` would abort the transaction and the
+  spec's "retry once" could not run. The follow-up `SELECT` decides: the user's row (own or a concurrent winner) is
+  returned; no row means a uid collision, and the insert is retried once with a new value.
+  * The provider id is the constant `bitlabs`. It is listed only when `app.offerwall.bitlabs.enabled`, a non-blank
+    app token, and a network with `network-code` that is `BITLABS` and `active` all hold; otherwise
+    `GET /offerwall/{provider}` is 404 `OFFERWALL_UNAVAILABLE`.
+* 2026-12-02 — Strict query parsing (7.2): percent-decoding is lenient (a `%` that does not start a valid `%XX` escape
+  stays literal), and the "unreplaced macro" rule is checked on the raw **and** the decoded value, because e.g.
+  `[%ACTIVITY:TYPE%]` contains the valid escape `%AC`.
+* 2026-12-02 — BitLabs adapter (7.3):
+  * A CREDIT without `uid` is `INVALID_REQUEST` (the table makes `uid` required for CREDIT). A present but malformed
+    uid (not `^[A-Za-z0-9]{22}$`) resolves to `UNKNOWN_USER`, like an unknown one.
+  * `payoutCurrency` is always `USD` for BitLabs (the amount is the `usd` parameter), not `network.payoutCurrency`.
+  * `raw_type` keeps the `type` value as received (≤ 32 characters); kinds are decided on the upper-cased value.
+* 2026-12-02 — GENERIC adapter (7.5): an approval with payout `0` is `IGNORE` ("zero payout", as for BitLabs K2); an
+  approval with a negative payout is `INVALID_REQUEST` (`ck_conversions_payout`). With HMAC, a signature parameter
+  inside the signed part counts as a duplicate (the final one is outside it). A missing or unknown status (when a
+  `statusParam` is configured) is `IGNORE` ("unknown status", WARN). A GENERIC network without `postback_config`
+  (impossible through the admin API) fails signature verification (403).
+* 2026-12-02 — Raw log (7.6 step 7): rows for outcomes decided before parsing (steps 3, 4, 6, 8, 9) are inserted with
+  their final status (no `RECEIVED` row plus update). `signature_valid` is stored as `NULL` when it was not computed
+  (steps 3, 4, 6); the full/sampled rule treats it as `false`, as specified. `postback.rejected` also counts
+  `reason=method` and `reason=config_error`. `IGNORE`/`NEEDS_REVIEW` rows keep `event_kind` and `provider_event_key`
+  but `conversion_ref = NULL` (they belong to no conversion). A `DUPLICATE` row records the existing conversion id.
+  `error_message` of an `APPLIED` row is `NULL` except for "reconciliation amount mismatch" and "reinstatement while
+  quarantined".
+* 2026-12-02 — Apply transaction (7.6.1): the advisory-lock keys are built in Java (`networkId + ":" + ref`,
+  `"offer-user:" + offerId + ":" + userId`) and passed to `hashtextextended(?, 0)`: the same text as the SQL
+  concatenation. When several review triggers apply, the first one in the spec's order is stored. A credit whose
+  earlier events net to ≤ 0 becomes `REVERSED` without `review_required` even if some earlier event did not match,
+  because `ck_conversions_review` allows the flag only on `PENDING`/`APPROVED` (logged as ERROR).
+  `PostbackService.handle` never throws: any unexpected failure is `INTERNAL_ERROR` (500).
+* 2026-12-02 — State resolver (7.6.2):
+  * Step 5 on a `REVERSED` conversion: the same CHECK forbids the flag, so the resolver logs ERROR and continues with
+    the matching events only.
+  * A reinstatement (L5) also clears `approved_at`, `release_attempts`, `next_release_attempt_at` and
+    `last_release_error` (the row keeps only current-cycle values; the history and the ledger keep the past). A
+    quarantined reinstatement (`UNDER_REVIEW`) keeps the reversal fields until the admin decision (BE-2b).
+  * `resolve(...)` has an overload with `(note, triggeringEventId)` for the admin review actions of BE-2b.
+* 2026-12-02 — Tests:
+  * `BitLabsPostbackIT` releases a conversion with a test helper that mirrors one item of the hold-release job (lock,
+    re-check, L2, `APPROVED`, history), marked `TODO(BE-2b)`. The assertion "a flagged conversion is not released by
+    the job" needs the job and is left to BE-2b.
+  * `GenericPostbackIT` creates networks with random codes and secret refs through the admin API and registers their
+    secrets in `NetworksProperties.secrets` at runtime, so it shares the cached IT context.
+  * The `REJECTED_IP` sampled-row test advances the clock by 3 h to get a fresh per-minute sampling budget.
+  * `ForwardedHeaderSpoofIT` now also sends a correctly signed BitLabs postback from `127.0.0.1` with spoofed
+    forwarding headers and asserts 403 `REJECTED_IP` with `signature_valid = true` (its context gets a BitLabs secret
+    and `public-base-url=http://localhost`). The probe checks stay.
+* 2026-12-02 — Status after BE-2a: the full suite runs 558 tests with 7 failures, exactly the pre-existing baseline
+  (`CompetitionEntryApprovalTest` ×4, `UserFlowIntegrationTest` ×2, `UserProvisioningCacheTest` ×1). New ITs:
+  `OfferwallIdentityIT`, `BitLabsPostbackIT` (incl. 20 parallel identical callbacks → one conversion, one L1),
+  `ConversionEventOrderingIT` (concurrent CREDIT/REVERSAL ×20) and `GenericPostbackIT`; the ledger integrity check
+  is clean after each test. Still open for BE-2b: hold release and re-match jobs, `GET /points/conversions`, admin
+  conversions/review/postbacks, idempotency and redemption, the remaining `@RateLimited` annotations.
+
+## BE-2b (spec 13 / BE-2 items 5–8)
+
+* 2026-12-02 — JPA auditing (`created_at` / `modified_at` of every `Auditable` entity) now takes its time from the
+  application `Clock` (`DateTimeProvider` bean in `JpaAuditingConfig`). Without it, the redemption caps / matured-credit
+  windows and the 90-day network stats would compare DB timestamps from the system clock with `Instant.now(clock)`,
+  which breaks with the ITs' `MutableClock`. Production behaviour is unchanged (the `Clock` bean is the system UTC
+  clock). Slices that import `JpaAuditingConfig` without `ClockConfig` (`TransactionRepositoryTest`'s
+  `@DataJpaTest`) fall back to `Clock.systemUTC()`.
+* 2026-12-02 — Hold release (7.8): the keyset query binds `lastHoldUntil` / `lastId` as text cast to
+  `timestamptz` / `uuid`, so the first page can start at `'-infinity'` exactly as written. A failure while recording
+  a failed attempt is logged and the item is retried on the next run; nothing is thrown out of `releaseDue`. Release
+  ledger description: "Hold released"; history reason: "hold released".
+* 2026-12-02 — Re-match (7.6.3): references are processed one transaction each (`LockTimeouts` → advisory lock →
+  `resolve`); a failing reference is logged and counted, never thrown. The gauge `postback.unmatched_events` is a
+  `MultiGauge` tagged `network=<code>`, refreshed at the end of every sweep.
+* 2026-12-02 — Admin review (8.4) `CREDIT` resets the release bookkeeping (`release_attempts`,
+  `next_release_attempt_at`, `last_release_error`, `approved_at`) like a reinstatement and clears `review_reason`
+  unless the events still mismatch. When the net of the events is ≤ 0, `reversal_reason` is the admin note.
+  `APPLY_REVERSAL` stores the admin note as `reversal_reason` (the resolver's `note` argument).
+* 2026-12-03 — Idempotency (8.1): `created_at` / `expires_at` come from the application `Clock` (not SQL `now()`), so
+  TTL and in-progress staleness follow the ITs' `MutableClock`. The claim is "delete the expired row → `INSERT … ON
+  CONFLICT DO NOTHING` → read the existing row"; when the conflicting row disappears between the insert and the read
+  (released or purged concurrently) the claim is retried once, and a second miss answers 409
+  `IDEMPOTENCY_IN_PROGRESS`. A response body that cannot be stored or replayed (or a missing SHA-256 provider) raises
+  the new `IdempotencyStoreException` (500 `INTERNAL_ERROR`). Key format is validated in code (8–128 of
+  `[A-Za-z0-9_-]`, 400 `IDEMPOTENCY_KEY_REQUIRED`); re-auth is checked before the key, so a stale token neither
+  validates nor consumes it.
+* 2026-12-03 — Eligibility (8.2 step 4): `GET /redemptions/eligibility` lists all failing rules in rule order, with
+  `HAS_DEBT` right after `ACCOUNT_RESTRICTED`. On create, debt is not a separate eligibility step: the L6 builder
+  refuses it on the locked DEBT balance and maps it to 403 `ACCOUNT_RESTRICTED` (as 8.2 says for L6). The daily/weekly
+  cap windows are rolling: `created_at >= now − 24 h` / `now − 7 d` over `PENDING` + `APPROVED` redemptions.
+* 2026-12-03 — Admin redemptions (8.3, 9.2): the approve/reject responses return the voucher masked like the list
+  (`****` + last 4); the full code is only returned by `GET /admin/redemptions/{id}`, which writes a `VOUCHER_VIEW`
+  audit row (before/after `null`) when a code exists. `AdminRedemptionDto.userPhone` is the stored E.164 phone in full
+  (admin-only). The approve re-check of the user (account status, phone) reads the same `AdminUserStatsQuery` data the
+  list shows. `voucherCode` / `fulfillmentReference` are trimmed; blank counts as absent.
+* 2026-12-03 — Redemption options (9.2): the admin list is ordered `sortOrder, pointsCost, code`; `minPointsCost` is 0
+  when the option's face currency is no longer in `app.redemption.face-value-points-per-unit` (the list still loads,
+  saving such an option fails with 400). Optional fields default to `active = false` (an option is published
+  explicitly) and `sortOrder = 0`. Validation order: field formats → face-value floor (400 `VALIDATION_FAILED`,
+  message "points cost below the face-value floor: at least N …") → `BELOW_MIN_REDEMPTION` → duplicate code (409).
+* 2026-12-03 — Tests: the re-match IT lives in `HoldReleaseJobIT` (same job family); the admin postbacks IT inserts an
+  isolated network and its `postback_events` rows by JDBC so it does not depend on rows left by other ITs. Spec 12.2's
+  re-auth / missing-key cases run in `RedemptionControllerGuardTest` (slice with the real `RedemptionService`,
+  `ReauthGuard` and `IdempotencyService`, persistence mocked). `OpenApiDocsIT` boots with `SWAGGER_ENABLED=true` and
+  asserts `/v3/api-docs` lists every endpoint of 9.2 and Swagger UI is served (the default-off case stays in
+  `SecurityHardeningIT`).
+* 2026-12-03 — `@RateLimited` (10.3) verified on every listed endpoint: offers list, offerwall providers, points
+  balance/ledger/conversions, redemption options/eligibility/list → `read`; click → `click`; offerwall URL →
+  `offerwall`; redemption create/cancel → `redemption` (one shared bucket, covered by
+  `RedemptionControllerRateLimitTest`); phone confirm → `otp-confirm`; postback → `postback`. Admin endpoints are not
+  rate limited (10.3 lists none).
+* 2026-12-03 — BE-2b status: BE-2 items 5–8 done. Exit criteria met: `BitLabsPostbackIT`, `ConversionEventOrderingIT`,
+  `GenericPostbackIT`, `ConversionReviewIT`, `HoldReleaseJobIT`, `RedemptionFlowIT` green, ledger integrity asserted
+  after every IT (`IntegrationTestBase`); `OpenApiDocsIT` shows all new endpoints with `SWAGGER_ENABLED=true`. Full
+  suite (`./gradlew test`): 726 tests, 7 failures, all pre-existing baseline (`CompetitionEntryApprovalTest` ×4,
+  `UserFlowIntegrationTest` ×2 in both packages, `UserProvisioningCacheTest` ×1).
+
+## BE review fix (review findings after BE-2b)
+
+* 2026-12-03 — `PostbackSourceAllowlist` (10.3) now refreshes in the background: a per-instance
+  `@Scheduled(fixedDelay = 60 s, initialDelay = 0)` job (no ShedLock, every instance needs its own snapshot) plus the
+  existing after-commit `reload()` on network saves. The request path only reads the snapshot. As a fallback (first
+  request before the first refresh, or a stalled scheduler: Boot's default scheduler has one thread shared with the
+  other jobs) a request that sees a snapshot older than 2 × 60 s runs **one** non-blocking reload (`tryLock` plus a
+  re-check); concurrent requests keep using the current snapshot and never queue. This replaces the BE-1b "reloads
+  lazily" note.
+* 2026-12-03 — Minimum CIDR prefix for `allowedIps`: new properties `app.networks.min-allowed-ipv4-prefix` (16) and
+  `app.networks.min-allowed-ipv6-prefix` (32), not listed in section 10 (additive). An entry written in IPv6 notation
+  (anything with `:`, IPv4-mapped forms included) is held to the IPv6 minimum. A broader entry is rejected at network
+  save with 400 `VALIDATION_FAILED` ("allowedIps entry '…' is too broad …"), so `0.0.0.0/0` can no longer satisfy the
+  TOKEN allowlist rule, and `PostbackSourceAllowlist` skips such entries (WARN), so they can never bypass the
+  `postback` bucket. The per-network check (7.6 step 5) still matches stored entries as written; no stored entry is
+  that broad (027 seeds a /29 and three single addresses). `IpAllowlist.parseEntry` is now the only entry parser
+  (admin validation, per-network check, rate-limit bypass); it trims surrounding whitespace.
+* 2026-12-03 — Filter-level 401/403 (no or invalid JWT, the `/api/v1/admin/**` URL rule) now return the `ErrorResponse`
+  JSON (`UNAUTHORIZED` "Authentication required" / `FORBIDDEN` "Access denied", same texts as
+  `GlobalExceptionHandler`) through `security/JsonSecurityErrorHandler`, registered both in `exceptionHandling` and in
+  `oauth2ResourceServer`. Spring's bearer-token handlers still set the status and the RFC 6750 `WWW-Authenticate`
+  header. This supersedes the BE-1a note that URL-rule denials keep Spring's empty bodies.
+* 2026-12-03 — Generic JDK exceptions (AGENTS.md 3.3): `InternalInvariantException` (500 `INTERNAL_ERROR`, generic
+  client message) for programming errors (unknown rate-limit policy, missing HMAC algorithm, impossible postback kind,
+  admin audit without actor, missing/duplicate postback adapter, `UNKNOWN_NETWORK` raw-log status) and
+  `OfferwallIdentityConflictException` (409 `CONCURRENT_UPDATE`) when both uid attempts collide. Neither is in the 9.3
+  table (additive, both through the `ApiException` handler). `ForwardedHeadersGuard` keeps `IllegalStateException`,
+  because 4.3 prescribes it.
+* 2026-12-03 — Redemption options: a face value whose price floor does not fit a `long` (17 integer digits × rate) is
+  400 `VALIDATION_FAILED` ("faceValue is too large …") instead of an `ArithmeticException` (500). The admin list shows
+  `minPointsCost = 0` with a WARN for a stored option whose floor stopped fitting (like the missing-currency case).
+* 2026-12-03 — `config/PublicBaseUrlGuard` checks `app.networks.public-base-url` on `ApplicationReadyEvent`: when
+  BitLabs is in use (offerwall enabled, or a secret configured under the BitLabs network code) outside the `local`
+  profile and the URL is not `https` or points to a loopback host, it logs ERROR. It never blocks startup: the ITs run
+  with `http://localhost` and no profile on purpose, and there is no production profile name to key a hard failure
+  on. `NetworksProperties` is now `@Validated` (absolute http(s) URL, prefix bounds 0–32 / 0–128), and `.env.example`
+  marks `APP_PUBLIC_API_BASE_URL` as required in deployed environments.
+* 2026-12-03 — `spring.jpa.open-in-view=false`. Three legacy read paths depended on the request-scoped session and
+  failed with `LazyInitializationException` without it, all fixed: `GET /users/me` (profile and checklist fetched with
+  `UserRepository.findWithProfileAndChecklistById`, an entity graph), `GET /competitions/my-entries` (the
+  `CompetitionService` read methods are now `@Transactional(readOnly = true)`), and `GET /wallet/transactions`
+  (`TransactionRepository.findByWalletId` fetches the payment method with an entity graph; the wallet read methods
+  stay non-transactional because `getOrCreateWallet` relies on the insert running in its own transaction for its race
+  handling). `OpenInViewDisabledIT` smoke-tests the user and admin read endpoints. Not covered by a test:
+  `PUT /users/me/email` and `DELETE /users/me` (Keycloak calls) and the legacy admin entry approve/reject.
+  Pre-existing and not fixed (out of scope): `GET /api/v1/admin/competitions` answers 500 against the seeded database
+  (`No enum constant CompetitionStatus.COMPLETED`, the same root cause as the `CompetitionEntryApprovalTest`
+  failures).
+* 2026-12-03 — Phone verification (4.8): `SmsService.isEnabled()` (default `true`, `DisabledSmsService` `false`) is
+  checked first, so 403 `FEATURE_DISABLED` comes before any lock, cap or binding check and has no side effects. The SMS
+  is sent from an `afterCommit` synchronization (directly when no transaction is active). A provider failure after
+  commit reaches the caller while the code row stays, so it counts toward the durable caps. Confirm compares codes
+  with `MessageDigest.isEqual`. This supersedes the BE-1b note that `sendSms` runs inside the send transaction.
+* 2026-12-03 — Re-match (7.6.3): the `postback.unmatched_events` query is now bounded to `[now − 90 d, now − 7 d)`, the
+  same lookback as the reversal sweep, and new changeset `028-index-conversion-events-received-at` adds
+  `idx_conversion_events_received_at` for both queries (the spec's 018–027 are unchanged). `conversion_events` is
+  append-only and has no `conversion_id` column, so the review's partial index / matched marker does not apply. An
+  unmatched event drops out of the gauge after 90 days, so the alert must be handled within about 83 days.
+* 2026-12-03 — Known MVP limitation: rate-limit buckets (10.3) live in per-instance Caffeine caches. With N instances
+  the effective limits are N × the configured ones, and a bucket that is idle for 10 minutes is evicted (reset). The
+  OTP send caps are durable in the database and unaffected. Before scaling out, move the buckets to a shared bucket4j
+  `ProxyManager` (PostgreSQL or Redis).
+* 2026-12-03 — `ConversionLedgerOps.postClawback`: the review's NPE path is not reachable with `LedgerServiceImpl` (a
+  replayed key throws `DuplicateLedgerTransactionException` before the leg builder runs, 6.6 step 3), but the split is
+  now checked and a ledger that returns without running the builder raises `LedgerInvariantViolationException`
+  instead of an NPE.
+* 2026-12-03 — Status after the BE review fix: full suite (`./gradlew test --rerun-tasks`): 763 tests, 7 failures, all
+  pre-existing baseline (`CompetitionEntryApprovalTest` ×4: seed uses `COMPLETED`; `UserFlowIntegrationTest` ×2 in
+  both packages and `UserProvisioningCacheTest` ×1: no database on `localhost:5434`). New or extended tests:
+  `SecurityErrorResponseTest`, `SecurityHardeningIT` (JSON 401/403), `PostbackSourceAllowlistTest` (background refresh,
+  single non-blocking reload under concurrency, broad entries skipped), `NetworkAdminServiceTest` (`0.0.0.0/0`, `::/0`,
+  `/8`, boundary prefixes), `PublicBaseUrlGuardTest`, `OpenInViewDisabledIT`, `UserVerificationServiceTest`
+  (feature flag first, after-commit send, wrong-length code), `RedemptionOptionServiceTest` (17-digit face value),
+  `ConversionLedgerOpsTest` (clawback replay), `HoldReleaseJobIT` (unmatched gauge lookback),
+  `GlobalExceptionHandlerTest` and `OfferwallIdentityServiceTest` (new exceptions). Still not verified here (no
+  Keycloak / browser in this environment): a fresh realm import with real tokens (`aud`, `auth_time`), Swagger UI in a
+  browser, and the joint BE+FE smoke test.
+
+## Code review fix (2026-12-03)
+
+* 2026-12-03 — F2 (`lottery-fe`, redeem dialog): Escape, a backdrop click and the X button could close
+  `RedeemConfirmModal` while the redemption POST was still running. A late success still reached the page through
+  `onSuccess`, but a late failure set its error on unmounted content, so the user saw nothing (a silent failure).
+  `Modal` now has a `closeDisabled` prop that ignores all three and disables the X button. `RedeemConfirmModal`
+  keeps `isSubmitting` in its wrapper and sets `closeDisabled` while the request is in flight, so the error is
+  shown and the same idempotency key is still there for a retry (spec 8.1, 11.6). This also stops a second option
+  from being opened mid-request, which the first request's success would have closed. Tests: `Modal.test.tsx`
+  (closeDisabled) and `RedeemConfirmModal.test.tsx` (cannot be dismissed while in flight, failure still shown).
+  `CancelRedemptionModal` and the admin decision modals follow the same pattern and can adopt `closeDisabled` too.
+  They were outside this finding's scope and are unchanged.
+* 2026-12-03 — B1 (`lottery-be`, admin CREDIT of a reinstated conversion): the spec contradicts itself. 8.4 says
+  CREDIT keeps the original `hold_until`. The L5 row of 6.4, which names the admin path at `cycle > 0`, and the
+  resolver path (7.6.2 step 8) say `hold_until = now + hold`. Decision: L5 wins for `cycle > 0`, and the 8.4
+  wording is read as cycle 0 only. `ConversionReviewService.credit` now sets
+  `hold_until = max(hold_until, now + HoldPeriods.holdDays(network.holdDays, null, max-hold-days))` when
+  `cycle > 0`, so a reinstatement held while the network was quarantined no longer skips the hold when an admin
+  credits it after the cycle-0 hold has run out. Cycle 0 is unchanged. Tests: `ConversionReviewIT`
+  (`credit_shouldStartFreshHold_…`), `ConversionReviewServiceTest` (fresh hold, later hold kept).
+* 2026-12-03 — B2 (`lottery-be`, admin phone override): deviation from 4.8 step 6. `verified = false` now releases
+  **all** active `phone_verifications` of the user (`released_at`, `released_by`), not only the binding of the
+  current profile phone. It does so also when the profile has no phone. Bindings still survive a phone change
+  (step 3). Before, an old number stayed bound for good: a later owner of a recycled number got 409
+  `PHONE_ALREADY_IN_USE` and no admin action could free it. The audit after-snapshot gains `releasedPhones` (masked,
+  oldest binding first, omitted from the other snapshots). Trade-off: un-verifying a user frees all their numbers.
+  For fraud, suspend the account instead. Tests: `PhoneVerificationIT`
+  (`adminOverrideFalse_shouldReleaseOldNumbersToo_…`), `PhoneVerificationBindingServiceTest`.
+* 2026-12-03 — B3 (`lottery-be`, redemption approve): the `REDEMPTION_APPROVE` audit row no longer uses
+  `adminNote` as its `reason`. `admin_audit_log.reason` is `VARCHAR(500)`, the note may have 1000 characters, and a
+  longer note failed the whole approval with a 500. The note stays in the after-snapshot (`adminNote`). The DTO
+  limit (1000) is unchanged. Tests: `RedemptionFlowIT` (1000-character note), `RedemptionAdminServiceTest`.
+* 2026-12-03 — B5 (`lottery-be`, idempotency reclaim): deviation from the 8.1 step 1 SQL. The reclaim of a stale
+  `IN_PROGRESS` claim also sets a **new id** (`UPDATE … SET id = :newId, created_at = …`), and `complete`/`release`
+  keep matching on the id, so the claim id acts as the claim's generation. A request that only stalled past
+  `in-progress-timeout` and fails later can no longer delete the claim its retry holds, which used to make the
+  retry roll back with a spurious 409. If the stalled request reaches `complete` instead, it now gets 0 rows and
+  rolls back. No schema change, and no foreign key references `idempotency_keys.id`. Duplicate effects were not
+  possible before either. Tests: `RedemptionFlowIT` (`reclaimedClaim_shouldSurviveLateRelease…`; the existing
+  reclaim test now looks the row up by key), `IdempotencyServiceTest`.
+* 2026-12-03 — B7 (`lottery-be`, `PUT /users/me`): `UserProvisioningService.updateProfile` takes the profile row
+  lock (`LockTimeouts.apply()`, then `findByUserIdForUpdate`) before reading anything when the request carries a
+  phone number, the same order OTP confirm and the admin override use. Before, a confirm of the old number that
+  committed between the unlocked read and the flush left `phone_verified = true` next to the new number (the
+  reset to false equalled the stale snapshot and was never written). Requests without a phone take no lock.
+  Tests: `PhoneVerificationIT` (`updateProfile_shouldResetFlag_whenConfirmOfOldNumberCommitsDuringPhoneChange`
+  holds the profile lock in a raw JDBC transaction and commits once the update waits), `UserProfilePhoneUpdateTest`.
+* 2026-12-03 — B8 (`lottery-be`): `updateProfile`, `markPhoneVerified`, `markPhoneUnverified`, `updateEmailLocal`
+  and `deactivateUser` throw `UserNotFoundException` (404 `USER_NOT_FOUND`) instead of
+  `IllegalStateException("User not found")`, which the generic handler answered with 400. `createUserSafe` keeps
+  its `IllegalStateException("User creation failed")`: that is not a not-found case and was outside the finding.
+  Test: `UserProvisioningLogicTest`.
+* 2026-12-03 — B9 (`lottery-be`, payout cap): deviation from the literal 7.6.1 step 2.4 comparison.
+  `max_payout_per_conversion` is in the network's payout currency, so a postback paying in another currency is now
+  compared through the configured points rates (`payout × rate(currency) > cap × rate(network currency)`). A payout
+  currency without a rate is still left to the "currency not configured" review. A missing rate for the network's
+  own currency counts as above the cap (WARN). Same-currency postbacks compare as before. The missing click after
+  the row lock (not reachable: clicks are never deleted) now throws `InternalInvariantException`. Test:
+  `ConversionServiceTest` (19 EUR above a 20 USD cap, 30 PLN below it, missing network rate).
+* 2026-12-03 — B12 (`lottery-be`, admin offers): an `ArithmeticException` from `RewardCalculator` (payout × points
+  rate beyond a `long`, possible only with a very large configured rate) is 400 `VALIDATION_FAILED` ("payout is too
+  large for the configured points rate …") instead of 500. The admin list shows `maxRewardPoints = 0` with a WARN
+  for a stored offer that stopped converting. Test: `OfferAdminServiceTest`.
+* 2026-12-03 — BE status after the code review fix: full suite (`./gradlew test`): 780 tests, 7 failures. All 7 are
+  the known baseline (`CompetitionEntryApprovalTest` ×4, `UserFlowIntegrationTest` ×2, `UserProvisioningCacheTest`
+  ×1). No Liquibase changeset was needed. The phone override audit snapshot change got a targeted re-run afterwards
+  (`PhoneVerificationBindingServiceTest`, `PhoneVerificationIT`: green).
+* 2026-12-03 — Found by the re-review of the fixes above (pre-existing): `UserOnboarding` had no `@DynamicUpdate`, so a
+  profile save without a phone that flipped another checklist flag rewrote the whole `user_onboardings` row, including
+  a stale `phone_verified`. A confirm or admin override that committed in between was undone (an override to false
+  could leave the flag true with no active binding). `UserOnboarding` now has `@DynamicUpdate`, like `UserProfile`.
+  Test: `PhoneVerificationIT.onboardingUpdate_shouldKeepConcurrentPhoneFlag_whenOtherChecklistFlagChanges` (failed
+  before, passes now). Full suite after this change: 782 tests, the same 7 baseline failures.

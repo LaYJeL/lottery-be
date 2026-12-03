@@ -23,26 +23,19 @@ public class UserProvisioningFilter extends OncePerRequestFilter {
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain filterChain)
             throws ServletException, IOException {
-        log.info("UserProvisioningFilter entered for request: {}", request.getRequestURI());
-
         try {
             Authentication auth = SecurityContextHolder.getContext().getAuthentication();
-            log.info("Current authentication: {}", auth);
 
             if (auth instanceof JwtAuthenticationToken jwtAuth) {
-                log.info("JWT detected. Ensuring user exists for subject: {}", jwtAuth.getToken().getSubject());
                 UUID userId = userProvisioningService.ensureUserExists(jwtAuth.getToken());
-                log.info("User provisioned/found: {}", userId);
-
+                // Never log the Authentication / token / claims (PII); userId and URI only.
+                log.debug("Provisioned userId={} uri={}", userId, request.getRequestURI());
                 CurrentUser.set(userId);
-            } else {
-                log.info("No JwtAuthenticationToken found. Auth type: {}",
-                        auth != null ? auth.getClass().getName() : "null");
             }
 
             filterChain.doFilter(request, response);
         } catch (Exception e) {
-            log.error("Error in UserProvisioningFilter: ", e);
+            log.error("Error in UserProvisioningFilter for uri={}", request.getRequestURI(), e);
             throw e;
         } finally {
             CurrentUser.clear();

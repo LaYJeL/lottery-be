@@ -1,5 +1,6 @@
 package com.game.lottery.service;
 
+import com.game.lottery.config.LegacyFeatureProperties;
 import com.game.lottery.dto.CompetitionDto;
 import com.game.lottery.dto.CompetitionEntryDto;
 import com.game.lottery.enums.CompetitionStatus;
@@ -9,6 +10,7 @@ import com.game.lottery.exception.CompetitionNotFoundException;
 import com.game.lottery.exception.CompetitionNotActiveException;
 import com.game.lottery.exception.EntryAlreadySubmittedException;
 import com.game.lottery.exception.EntryNotFoundException;
+import com.game.lottery.exception.FeatureDisabledException;
 import com.game.lottery.exception.InvalidEntryStateException;
 import com.game.lottery.exception.UserNotFoundException;
 import com.game.lottery.mapper.CompetitionEntryMapper;
@@ -23,6 +25,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.UUID;
@@ -38,7 +41,9 @@ public class CompetitionService {
     private final UserRepository userRepository;
     private final CompetitionMapper competitionMapper;
     private final CompetitionEntryMapper competitionEntryMapper;
+    private final LegacyFeatureProperties legacy;
 
+    @Transactional(readOnly = true)
     public org.springframework.data.domain.Page<CompetitionDto> getActiveCompetitions(UUID userId,
             org.springframework.data.domain.Pageable pageable) {
         org.springframework.data.domain.Page<Competition> competitions = competitionRepository
@@ -57,12 +62,14 @@ public class CompetitionService {
         return competitions.map(comp -> competitionMapper.toDto(comp, enteredCompetitionIds.contains(comp.getId())));
     }
 
+    @Transactional(readOnly = true)
     public List<CompetitionDto> getAllCompetitions() {
         return competitionRepository.findAll().stream()
                 .map(comp -> competitionMapper.toDto(comp, false)) // Admin view doesn't need isEntered logic usually
                 .collect(Collectors.toList());
     }
 
+    @Transactional(readOnly = true)
     public CompetitionDto getCompetitionById(UUID userId, UUID competitionId) {
         Competition competition = competitionRepository.findById(competitionId)
                 .orElseThrow(() -> new CompetitionNotFoundException("Competition not found with id: " + competitionId));
@@ -73,6 +80,7 @@ public class CompetitionService {
         return competitionMapper.toDto(competition, isEntered);
     }
 
+    @Transactional(readOnly = true)
     public List<CompetitionEntryDto> getMyEntries(UUID userId) {
         return competitionEntryRepository.findByUser_UserId(userId).stream()
                 .map(competitionEntryMapper::toDto)
@@ -83,6 +91,7 @@ public class CompetitionService {
     public void joinCompetition(UUID userId, UUID competitionId) {
         Competition competition = competitionRepository.findById(competitionId)
                 .orElseThrow(() -> new CompetitionNotFoundException("Competition not found with id: " + competitionId));
+        requireEntryEnabled(competition);
 
         if (competition.getStatus() != CompetitionStatus.ACTIVE) {
             throw new CompetitionNotActiveException("Competition is not active");
@@ -119,6 +128,8 @@ public class CompetitionService {
     public void submitEntry(UUID userId, UUID competitionId, String content) {
         CompetitionEntry entry = competitionEntryRepository.findByCompetition_IdAndUser_UserId(competitionId, userId)
                 .orElseThrow(() -> new EntryNotFoundException("Entry not found (Did you join?)"));
+        Competition competition = entry.getCompetition();
+        requireEntryEnabled(competition);
 
         if (entry.getStatus() != EntryStatus.PENDING && entry.getStatus() != EntryStatus.REJECTED
                 && entry.getStatus() != EntryStatus.UNDER_REVIEW) {
@@ -132,7 +143,6 @@ public class CompetitionService {
 
         entry.setContent(content);
 
-        Competition competition = entry.getCompetition();
         if (competition.isRequiresApproval()) {
             entry.setStatus(EntryStatus.UNDER_REVIEW);
         } else {
@@ -141,6 +151,17 @@ public class CompetitionService {
 
         entry.setSubmittedAt(LocalDateTime.now());
         competitionEntryRepository.save(entry);
+    }
+
+    /**
+     * Legacy freeze: paid (entry fee > 0) and free competition entry are switched off independently by
+     * {@code app.features.legacy.*-competitions-enabled}.
+     */
+    private void requireEntryEnabled(Competition competition) {
+        boolean paid = competition.getEntryFee() != null && competition.getEntryFee().compareTo(BigDecimal.ZERO) > 0;
+        if (!(paid ? legacy.isPaidCompetitionsEnabled() : legacy.isFreeCompetitionsEnabled())) {
+            throw new FeatureDisabledException("competitions");
+        }
     }
 
     // Admin Methods

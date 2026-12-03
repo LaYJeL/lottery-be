@@ -1,64 +1,180 @@
 server:
-  port: 8088
+  port: ${SERVER_PORT:8088}
+  # Default: X-Forwarded-* is NOT trusted (remoteAddr = TCP peer). See 4.3 "Client IP". ForwardedHeadersGuard enforces
+  # an explicit proxy regex whenever the strategy is native.
+  forward-headers-strategy: ${SERVER_FORWARD_HEADERS_STRATEGY:none}
+  tomcat:
+    remoteip:
+      internal-proxies: ${SERVER_TOMCAT_REMOTEIP_INTERNAL_PROXIES:^$}    # never-matching default
+    # Defensive: BitLabs may send unreplaced/raw macro characters; never reject a callback at Tomcat level.
+    relaxed-query-chars: ['[', ']', '|', '{', '}']
 
 logging:
   level:
-    com.game.lottery: DEBUG
+    com.game.lottery: ${LOG_LEVEL_APP:INFO}
 
 spring:
   application:
     name: lottery-service
-
   datasource:
-    url: jdbc:postgresql://localhost:5434/lottery_db
-    username: lottery_user
-    password: lottery_password
+    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5434/lottery_db}
+    username: ${SPRING_DATASOURCE_USERNAME:lottery_user}
+    password: ${SPRING_DATASOURCE_PASSWORD:}
     driver-class-name: org.postgresql.Driver
-
   liquibase:
     enabled: true
     change-log: classpath:db/changelog/db.changelog-master.yml
     liquibase-schema: public
     default-schema: lottery
-
+    # Separate migration-owner credentials are set ONLY as env vars in deployed environments (SPRING_LIQUIBASE_USER /
+    # SPRING_LIQUIBASE_PASSWORD, relaxed binding) — never here, so Testcontainers ITs keep using the main DataSource (13).
   jpa:
+    # No EntityManager bound to the whole web request: services load what they render inside their transactions
+    open-in-view: false
     hibernate:
       ddl-auto: none
     properties:
       hibernate:
         default_schema: lottery
-
   security:
     oauth2:
       resourceserver:
         jwt:
-          issuer-uri: http://localhost:8080/realms/lottery
+          issuer-uri: ${SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_ISSUER_URI:http://localhost:8080/realms/lottery}
+          audiences: ${JWT_AUDIENCES:lottery-backend}      # requires the audience mapper from 4.7
+
+springdoc:
+  api-docs:
+    enabled: ${SWAGGER_ENABLED:false}
+  swagger-ui:
+    enabled: ${SWAGGER_ENABLED:false}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: never
 
 keycloak:
   auth-server-url: ${KEYCLOAK_AUTH_SERVER_URL:http://localhost:8080}
   realm: ${KEYCLOAK_REALM:lottery}
   resource: ${KEYCLOAK_RESOURCE:lottery-backend}
   credentials:
-    secret: ${KEYCLOAK_CREDENTIALS_SECRET:2mbKmNZ67GfhsJQqwruPfF5qq99ZB8JQ}
+    secret: ${KEYCLOAK_CREDENTIALS_SECRET:}
 
-# Application-specific configuration
 app:
   cors:
     allowed-origins:
       - ${CORS_ALLOWED_ORIGIN:http://localhost:5173}
-    allowed-methods:
-      - GET
-      - POST
-      - PUT
-      - DELETE
-      - OPTIONS
-    allowed-headers:
-      - Authorization
-      - Content-Type
-      - X-Requested-With
+    allowed-methods: [GET, POST, PUT, DELETE, OPTIONS]
+    allowed-headers: [Authorization, Content-Type, X-Requested-With, X-Idempotency-Key]
+    exposed-headers: [Retry-After, X-Idempotent-Replayed, Location]
     allow-credentials: true
 
-# Game balance configuration
+  security:
+    reauth-max-age: PT5M          # max age of the token's auth_time for POST /redemptions and phone changes (8.2, 4.8)
+
+  features:
+    legacy:
+      deposits-enabled: ${FEATURE_LEGACY_DEPOSITS:false}
+      withdrawals-enabled: ${FEATURE_LEGACY_WITHDRAWALS:false}
+      payment-methods-enabled: ${FEATURE_LEGACY_PAYMENT_METHODS:false}
+      bank-simulation-enabled: ${FEATURE_LEGACY_BANK_SIMULATION:false}
+      paid-competitions-enabled: ${FEATURE_LEGACY_PAID_COMPETITIONS:false}
+      free-competitions-enabled: ${FEATURE_LEGACY_FREE_COMPETITIONS:false}
+      task-currency-rewards-enabled: ${FEATURE_LEGACY_TASK_CURRENCY_REWARDS:false}
+
+  db:
+    lock-timeout: 5s              # SET LOCAL lock_timeout in every locking transaction (6.5)
+
+  points:
+    points-per-unit:          # points per 1.00 unit of payout currency BEFORE margin
+      USD: 1000
+      EUR: 1080               # manual FX, review monthly (Q6)
+    min-margin: 0.20
+    max-margin: 0.50
+    min-hold-days: 7
+
+  networks:
+    public-base-url: ${APP_PUBLIC_API_BASE_URL:http://localhost:8088}   # scheme+host(+port) EXACTLY as registered at the network
+    secrets:
+      bitlabs: ${BITLABS_APP_SECRET:}
+      # further networks: env APP_NETWORKS_SECRETS_<SECRETREF> binds to key <secretref> (lowercase); restart required
+    min-allowed-ipv4-prefix: 16   # broader allowedIps ranges (e.g. 0.0.0.0/0) are rejected at save, skipped for 10.3
+    min-allowed-ipv6-prefix: 32
+
+  postback:
+    raw-log:
+      full-max-chars: 2048        # raw_query cap for fully logged requests
+      sampled-max-chars: 1024     # raw_query cap for sampled rows (rejected/unauthenticated traffic)
+      sampled-per-minute: 10      # per network
+
+  offerwall:
+    bitlabs:
+      enabled: ${BITLABS_ENABLED:false}
+      network-code: bitlabs
+      base-url: https://web.bitlabs.ai/
+      app-token: ${BITLABS_APP_TOKEN:}
+      theme: DARK
+      display-mode: ${BITLABS_DISPLAY_MODE:}        # optional, e.g. "surveys,offers"
+      iframe-hash-enabled: false                    # TODO(bitlabs): scheme not documented, see 7.4
+
+  clicks:
+    ip-hash-pepper: ${APP_CLICKS_IP_HASH_PEPPER:}
+    attribution-window-days: 30
+    geo-country-header: ${APP_CLICKS_GEO_COUNTRY_HEADER:}   # e.g. CF-IPCountry; only if the edge overwrites it (9.2)
+
+  conversions:
+    release-cron: ${APP_CONVERSIONS_RELEASE_CRON:0 */5 * * * *}
+    release-batch-size: 200
+    release-max-batches-per-run: 10
+    max-release-attempts: 5
+    max-hold-days: 180
+    rematch-cron: ${APP_CONVERSIONS_REMATCH_CRON:0 45 3 * * *}
+
+  redemption:
+    min-points: ${APP_REDEMPTION_MIN_POINTS:5000}
+    require-phone-verification: ${APP_REDEMPTION_REQUIRE_PHONE:true}
+    min-account-age-days: 45
+    matured-credit-age-days: 45
+    min-matured-credit-share: 0.50
+    max-points-per-day: 50000
+    max-points-per-week: 100000
+    face-value-points-per-unit:   # points per 1.00 unit of face currency (option price floor, 9.2)
+      USD: 1000
+      EUR: 1080
+      UAH: 25                     # manual FX (~41.5 UAH/USD rounded against us), review monthly (Q6)
+    price-tolerance: 0.05
+
+  phone-verification:
+    max-sends-per-hour: 3         # per user AND per phone number (durable, counted in verification_codes)
+    max-sends-per-day: 10
+    local-trunk-country-code: "380"   # "0XXXXXXXXX" -> "+380XXXXXXXXX" during E.164 normalization
+    code-retention: P7D
+    cleanup-cron: ${APP_PHONE_VERIFICATION_CLEANUP_CRON:0 10 4 * * *}   # VerificationCodeCleanupJob (4.8 step 4)
+
+  idempotency:
+    ttl: PT24H
+    in-progress-timeout: PT2M
+    cleanup-cron: 0 17 * * * *
+
+  ledger:
+    integrity-check-cron: ${APP_LEDGER_INTEGRITY_CRON:0 30 3 * * *}
+
+  rate-limit:
+    enabled: ${APP_RATE_LIMIT_ENABLED:true}
+    policies:
+      click:       { capacity: 30,  refill-period: PT1M, key: USER }
+      offerwall:   { capacity: 30,  refill-period: PT1M, key: USER }
+      redemption:  { capacity: 10,  refill-period: PT1M, key: USER }
+      otp-confirm: { capacity: 10,  refill-period: PT1H, key: USER }
+      postback:    { capacity: 600, refill-period: PT1M, key: IP, skip-allowlisted-sources: true }
+      read:        { capacity: 100, refill-period: PT1M, key: USER }
+
+# Game balance configuration (unchanged)
 game:
   balance:
     leveling-exponent: 1.5

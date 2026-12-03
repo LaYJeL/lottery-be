@@ -1,0 +1,27 @@
+{
+  "realm": "lottery",
+  "users": [
+    {
+      "username": "admin",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Admin",
+      "lastName": "User",
+      "email": "admin@example.com",
+      "requiredActions": [
+        "UPDATE_PASSWORD"
+      ],
+      "realmRoles": [
+        "ADMIN",
+        "default-roles-lottery"
+      ],
+      "credentials": [
+        {
+          "type": "password",
+          "value": "CHANGE_ME_LOCAL_ONLY",
+          "temporary": true
+        }
+      ]
+    }
+  ]
+}

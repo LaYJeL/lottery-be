@@ -2,6 +2,7 @@ package com.game.lottery.service;
 
 import com.game.lottery.dto.UserUpdateRequest;
 import com.game.lottery.enums.VerificationLevel;
+import com.game.lottery.exception.UserNotFoundException;
 import com.game.lottery.model.User;
 import com.game.lottery.model.UserOnboarding;
 import com.game.lottery.model.UserProfile;
@@ -19,6 +20,7 @@ import java.util.Optional;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -32,10 +34,21 @@ public class UserProvisioningLogicTest {
     @Mock
     private org.springframework.context.ApplicationEventPublisher applicationEventPublisher;
 
+    @Mock
+    private com.game.lottery.security.ReauthGuard reauthGuard;
+
+    @Mock
+    private com.game.lottery.repository.UserProfileRepository userProfileRepository;
+
+    @Mock
+    private com.game.lottery.persistence.LockTimeouts lockTimeouts;
+
     @org.junit.jupiter.api.BeforeEach
     void setUp() {
         System.out.println("DEBUG: userRepository is " + userRepository);
-        userProvisioningService = new UserProvisioningService(userRepository, applicationEventPublisher);
+        userProvisioningService = new UserProvisioningService(userRepository, applicationEventPublisher,
+                new com.game.lottery.config.PhoneVerificationProperties(), reauthGuard, userProfileRepository,
+                lockTimeouts);
         System.out.println("DEBUG: userProvisioningService created: " + userProvisioningService);
     }
 
@@ -70,7 +83,7 @@ public class UserProvisioningLogicTest {
         // syncFromProfile checks: email, phone, firstName, lastName, country
 
         // Act
-        userProvisioningService.updateProfile(userId, request);
+        userProvisioningService.updateProfile(userId, request, null);
 
         // Assert
         assertEquals("John", profile.getFirstName());
@@ -132,5 +145,19 @@ public class UserProvisioningLogicTest {
         User savedUser = userCaptor.getValue();
         assertEquals(sub, savedUser.getKeycloakSub());
         assertEquals("new@test.com", savedUser.getProfile().getEmail());
+    }
+
+    @Test
+    void userUpdates_shouldThrowUserNotFound_whenUserMissing() {
+        UUID missing = UUID.randomUUID();
+        when(userRepository.findById(missing)).thenReturn(Optional.empty());
+
+        assertThrows(UserNotFoundException.class,
+                () -> userProvisioningService.updateProfile(missing, new UserUpdateRequest(), null));
+        assertThrows(UserNotFoundException.class, () -> userProvisioningService.markPhoneVerified(missing));
+        assertThrows(UserNotFoundException.class, () -> userProvisioningService.markPhoneUnverified(missing));
+        assertThrows(UserNotFoundException.class,
+                () -> userProvisioningService.updateEmailLocal(missing, "new@test.com"));
+        assertThrows(UserNotFoundException.class, () -> userProvisioningService.deactivateUser(missing));
     }
 }

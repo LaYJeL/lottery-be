@@ -1,5 +1,6 @@
 package com.game.lottery.service;
 
+import com.game.lottery.config.LegacyFeatureProperties;
 import com.game.lottery.dto.UserTaskDto;
 import com.game.lottery.enums.TaskActionType;
 import com.game.lottery.enums.TaskStatus;
@@ -8,17 +9,22 @@ import com.game.lottery.exception.TaskProgressNotFoundException;
 import com.game.lottery.exception.UserNotFoundException;
 import com.game.lottery.model.Task;
 import com.game.lottery.model.User;
+import com.game.lottery.model.UserProfile;
 import com.game.lottery.model.UserTaskProgress;
+import com.game.lottery.persistence.LockTimeouts;
 import com.game.lottery.repository.TaskRepository;
+import com.game.lottery.repository.UserProfileRepository;
 import com.game.lottery.repository.UserRepository;
 import com.game.lottery.repository.UserTaskProgressRepository;
 import com.game.lottery.service.gamification.ConditionEvaluator;
 import com.game.lottery.service.gamification.LevelProgressCalculator;
 import com.game.lottery.service.gamification.TaskCycleManager;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
@@ -26,6 +32,7 @@ import java.util.List;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class GamificationService {
@@ -36,6 +43,9 @@ public class GamificationService {
     private final LevelProgressCalculator levelProgressCalculator;
     private final ConditionEvaluator conditionEvaluator;
     private final TaskCycleManager taskCycleManager;
+    private final UserProfileRepository userProfileRepository;
+    private final LegacyFeatureProperties legacy;
+    private final LockTimeouts lockTimeouts;
 
     @Transactional(readOnly = true)
     public List<UserTaskDto> getTasksForUser(UUID userId) {
@@ -58,9 +68,16 @@ public class GamificationService {
                 .collect(Collectors.toList());
     }
 
+    /**
+     * Claims a completed task's reward exactly once. Lock order is always progress row, then profile row: concurrent
+     * claims of the same task serialize on the progress row (the second sees {@code CLAIMED}), and reputation/balance
+     * updates of the same user serialize on the profile row (no lost updates).
+     */
     @Transactional
     public void claimReward(UUID userId, UUID taskId) {
-        UserTaskProgress progress = progressRepository.findByUserIdAndTaskId(userId, taskId)
+        lockTimeouts.apply();
+
+        UserTaskProgress progress = progressRepository.findByUserIdAndTaskIdForUpdate(userId, taskId)
                 .orElseThrow(() -> new TaskProgressNotFoundException("Task progress not found for task: " + taskId));
 
         if (progress.getStatus() != TaskStatus.COMPLETED) {
@@ -72,13 +89,15 @@ public class GamificationService {
         progress.setLastUpdatedAt(Instant.now());
         progressRepository.save(progress);
 
-        // 2. Fetch User Profile
-        User user = userRepository.findById(userId)
+        // 2. Lock User Profile (after the progress row)
+        UserProfile profile = userProfileRepository.findByUserIdForUpdate(userId)
                 .orElseThrow(() -> new UserNotFoundException("User not found with id: " + userId));
-        com.game.lottery.model.UserProfile profile = user.getProfile();
+
+        // Task is loaded through the lazy association: plain SELECT, the shared task row is not locked
+        Task task = progress.getTask();
 
         // 3. Award Points (Reputation)
-        int rewardPoints = progress.getTask().getRewardPoints();
+        int rewardPoints = task.getRewardPoints();
         if (rewardPoints > 0) {
             profile.setReputation(profile.getReputation() + rewardPoints);
             profile.setTasksCompleted(profile.getTasksCompleted() + 1);
@@ -87,16 +106,19 @@ public class GamificationService {
             levelProgressCalculator.updateLevelProgress(profile);
         }
 
-        // 5. Award Currency (if any)
-        java.math.BigDecimal rewardCurrency = progress.getTask().getRewardCurrency();
-        if (rewardCurrency != null && rewardCurrency.compareTo(java.math.BigDecimal.ZERO) > 0) {
+        // 5. Award Currency (legacy money feature, frozen by default)
+        BigDecimal rewardCurrency = task.getRewardCurrency();
+        if (legacy.isTaskCurrencyRewardsEnabled()
+                && rewardCurrency != null && rewardCurrency.compareTo(BigDecimal.ZERO) > 0) {
             // For now, direct balance update. Ideally should use WalletService for
             // transaction history.
             profile.setBalance(profile.getBalance().add(rewardCurrency));
             profile.setTotalWinnings(profile.getTotalWinnings().add(rewardCurrency));
         }
 
-        userRepository.save(user);
+        userProfileRepository.save(profile);
+        log.info("Task reward claimed userId={} taskId={} reputation=+{}", userId, taskId,
+                Math.max(rewardPoints, 0));
     }
 
     @Transactional

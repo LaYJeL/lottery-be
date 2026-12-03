@@ -2,6 +2,7 @@ package com.game.lottery.model;
 
 import com.game.lottery.enums.TaskStatus;
 import jakarta.persistence.*;
+import org.hibernate.annotations.DynamicUpdate;
 import lombok.*;
 
 import java.time.Instant;
@@ -13,6 +14,9 @@ import java.util.UUID;
 @AllArgsConstructor
 @Builder
 @Entity
+// Write only changed columns: concurrent unlocked saves (profile sync, progress counters) must not overwrite
+// columns they did not touch (spec 4.6). No @Version: parallel first-login syncs would fail optimistic checks.
+@DynamicUpdate
 @Table(name = "user_task_progress", schema = "lottery", uniqueConstraints = {
         @UniqueConstraint(columnNames = { "user_id", "task_id" }) })
 public class UserTaskProgress extends Auditable {

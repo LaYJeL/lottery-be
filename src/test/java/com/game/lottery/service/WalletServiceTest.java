@@ -1,5 +1,6 @@
 package com.game.lottery.service;
 
+import com.game.lottery.config.LegacyFeatureProperties;
 import com.game.lottery.dto.AddPaymentMethodRequest;
 import com.game.lottery.dto.DepositRequest;
 import com.game.lottery.dto.PaymentMethodDto;
@@ -8,6 +9,7 @@ import com.game.lottery.dto.WalletDto;
 import com.game.lottery.dto.WithdrawRequest;
 import com.game.lottery.enums.TransactionStatus;
 import com.game.lottery.enums.TransactionType;
+import com.game.lottery.exception.FeatureDisabledException;
 import com.game.lottery.mapper.PaymentMethodMapper;
 import com.game.lottery.mapper.TransactionMapper;
 import com.game.lottery.model.PaymentMethod;
@@ -19,10 +21,12 @@ import com.game.lottery.repository.PaymentMethodRepository;
 import com.game.lottery.repository.TransactionRepository;
 import com.game.lottery.repository.UserRepository;
 import com.game.lottery.repository.WalletRepository;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
+import org.mockito.Spy;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.context.ApplicationEventPublisher;
 
@@ -36,6 +40,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -55,9 +60,103 @@ class WalletServiceTest {
     private TransactionMapper transactionMapper;
     @Mock
     private PaymentMethodMapper paymentMethodMapper;
+    @Spy
+    private LegacyFeatureProperties legacy = new LegacyFeatureProperties();
 
     @InjectMocks
     private WalletService walletService;
+
+    @BeforeEach
+    void enableLegacyMoneyFeatures() {
+        // Existing behaviour tests run with the legacy features switched on; the *_whenFeatureDisabled tests
+        // switch them off explicitly.
+        legacy.setDepositsEnabled(true);
+        legacy.setWithdrawalsEnabled(true);
+        legacy.setPaymentMethodsEnabled(true);
+        legacy.setPaidCompetitionsEnabled(true);
+    }
+
+    @Test
+    void deposit_shouldThrowFeatureDisabled_whenDepositsDisabled() {
+        legacy.setDepositsEnabled(false);
+        DepositRequest request = new DepositRequest();
+        request.setAmount(new BigDecimal("100.00"));
+
+        assertThatFeatureDisabled(() -> walletService.deposit(UUID.randomUUID(), request), "deposits");
+        verifyNoInteractions(walletRepository, transactionRepository, paymentMethodRepository);
+    }
+
+    @Test
+    void withdraw_shouldThrowFeatureDisabled_whenWithdrawalsDisabled() {
+        legacy.setWithdrawalsEnabled(false);
+        WithdrawRequest request = new WithdrawRequest();
+        request.setAmount(new BigDecimal("10.00"));
+
+        assertThatFeatureDisabled(() -> walletService.withdraw(UUID.randomUUID(), request), "withdrawals");
+        verifyNoInteractions(walletRepository, transactionRepository);
+    }
+
+    @Test
+    void addPaymentMethod_shouldThrowFeatureDisabled_whenPaymentMethodsDisabled() {
+        legacy.setPaymentMethodsEnabled(false);
+        AddPaymentMethodRequest request = new AddPaymentMethodRequest();
+        request.setType("CREDIT_CARD");
+
+        assertThatFeatureDisabled(() -> walletService.addPaymentMethod(UUID.randomUUID(), request),
+                "payment-methods");
+        verifyNoInteractions(userRepository, paymentMethodRepository);
+    }
+
+    @Test
+    void spendForCompetition_shouldThrowFeatureDisabled_whenPaidCompetitionsDisabled() {
+        legacy.setPaidCompetitionsEnabled(false);
+
+        assertThatFeatureDisabled(
+                () -> walletService.spendForCompetition(UUID.randomUUID(), new BigDecimal("5.00"), "fee"),
+                "competitions");
+        verifyNoInteractions(walletRepository, transactionRepository, eventPublisher);
+    }
+
+    @Test
+    void spendForCompetition_shouldThrowFeatureDisabled_whenAmountNegativeAndPaidCompetitionsDisabled() {
+        legacy.setPaidCompetitionsEnabled(false);
+
+        assertThatFeatureDisabled(
+                () -> walletService.spendForCompetition(UUID.randomUUID(), new BigDecimal("-5.00"), "fee"),
+                "competitions");
+        verifyNoInteractions(walletRepository, transactionRepository);
+    }
+
+    @Test
+    void spendForCompetition_shouldRecordZeroFee_whenFreeEntryAndPaidCompetitionsDisabled() {
+        legacy.setPaidCompetitionsEnabled(false);
+        UUID userId = UUID.randomUUID();
+        Wallet wallet = Wallet.builder().id(UUID.randomUUID()).balance(new BigDecimal("1.00")).build();
+        when(walletRepository.findByUserIdWithLock(userId)).thenReturn(Optional.of(wallet));
+
+        walletService.spendForCompetition(userId, BigDecimal.ZERO, "free entry");
+
+        assertEquals(0, new BigDecimal("1.00").compareTo(wallet.getBalance()));
+        verify(transactionRepository).save(any(Transaction.class));
+    }
+
+    @Test
+    void spendForCompetition_shouldDeductBalance_whenPaidCompetitionsEnabled() {
+        UUID userId = UUID.randomUUID();
+        Wallet wallet = Wallet.builder().id(UUID.randomUUID()).balance(new BigDecimal("20.00")).build();
+        when(walletRepository.findByUserIdWithLock(userId)).thenReturn(Optional.of(wallet));
+
+        walletService.spendForCompetition(userId, new BigDecimal("5.00"), "fee");
+
+        assertEquals(0, new BigDecimal("15.00").compareTo(wallet.getBalance()));
+        verify(walletRepository).save(wallet);
+    }
+
+    private static void assertThatFeatureDisabled(org.junit.jupiter.api.function.Executable call, String feature) {
+        FeatureDisabledException ex = assertThrows(FeatureDisabledException.class, call);
+        assertEquals("FEATURE_DISABLED", ex.getErrorCode());
+        assertEquals("Feature disabled: " + feature, ex.getMessage());
+    }
 
     @Test
     void getWalletSummary_shouldCalculateStatsCorrectly() {

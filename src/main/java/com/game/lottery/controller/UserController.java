@@ -37,7 +37,8 @@ public class UserController {
     public ResponseEntity<UserProfileDto> getMe() {
         UUID currentUserId = CurrentUser.get();
 
-        User user = userRepository.findById(currentUserId)
+        // Profile and checklist are rendered below, outside any transaction (open-in-view is off): fetch them now
+        User user = userRepository.findWithProfileAndChecklistById(currentUserId)
                 .orElseThrow(() -> new IllegalStateException("Current user not found in database"));
 
         // Publish Login Event (Async)
@@ -89,9 +90,11 @@ public class UserController {
 
     @PutMapping("/me")
     public ResponseEntity<Void> updateProfile(
-            @RequestBody UserUpdateRequest request) {
+            @Valid @RequestBody UserUpdateRequest request,
+            @AuthenticationPrincipal Jwt jwt) {
         UUID currentUserId = CurrentUser.get();
-        userProvisioningService.updateProfile(currentUserId, request);
+        // A phone change additionally requires a recent login (checked in the service, spec 4.8 step 7)
+        userProvisioningService.updateProfile(currentUserId, request, jwt);
         return ResponseEntity.ok().build();
     }
 
