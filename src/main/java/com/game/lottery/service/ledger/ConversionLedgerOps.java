@@ -2,6 +2,7 @@ package com.game.lottery.service.ledger;
 
 import com.game.lottery.enums.LedgerReferenceType;
 import com.game.lottery.enums.PointsTransactionType;
+import com.game.lottery.exception.LedgerInvariantViolationException;
 import com.game.lottery.model.Conversion;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Metrics;
@@ -15,6 +16,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Ledger postings of the conversion flows L1–L5 (spec 6.4). Every method posts for the conversion's <b>current</b>
@@ -107,22 +109,28 @@ public class ConversionLedgerOps {
         if (points == 0) {
             return new ClawbackResult(Optional.empty(), 0, 0);
         }
-        LegMath.Clawback[] split = new LegMath.Clawback[1];
+        AtomicReference<LegMath.Clawback> computed = new AtomicReference<>();
+        String key = reversalKey(conversion);
+        // A replay of the same key throws DuplicateLedgerTransactionException before the builder runs (6.6 step 3)
         Optional<UUID> transactionId = ledgerService.post(spec(conversion,
-                PointsTransactionType.CONVERSION_REVERSAL_CLAWBACK, reversalKey(conversion), description, actorId),
+                PointsTransactionType.CONVERSION_REVERSAL_CLAWBACK, key, description, actorId),
                 locked -> {
-                    split[0] = LegMath.clawbackSplit(points, locked);
+                    computed.set(LegMath.clawbackSplit(points, locked));
                     List<LedgerLeg> legs = new ArrayList<>(LegMath.clawback(points, locked));
                     legs.add(new LedgerLeg(SystemAccounts.ISSUANCE_ID, points));
                     return legs;
                 });
-        long debt = split[0].newDebt();
+        LegMath.Clawback split = computed.get();
+        if (split == null) {
+            throw new LedgerInvariantViolationException("Clawback " + key + " returned without computing its split");
+        }
+        long debt = split.newDebt();
         if (debt > 0) {
             meterRegistry.counter(DEBT_CREATED_METRIC).increment();
             log.warn("user debt created userId={} conversionId={} debtPoints={}", conversion.getUserId(),
                     conversion.getId(), debt);
         }
-        return new ClawbackResult(transactionId, split[0].fromAvailable(), debt);
+        return new ClawbackResult(transactionId, split.fromAvailable(), debt);
     }
 
     private Optional<UUID> postCredit(Conversion conversion, PointsTransactionType type, String description,

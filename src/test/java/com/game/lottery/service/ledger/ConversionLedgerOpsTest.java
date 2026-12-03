@@ -3,6 +3,8 @@ package com.game.lottery.service.ledger;
 import com.game.lottery.enums.ConversionStatus;
 import com.game.lottery.enums.LedgerReferenceType;
 import com.game.lottery.enums.PointsTransactionType;
+import com.game.lottery.exception.DuplicateLedgerTransactionException;
+import com.game.lottery.exception.LedgerInvariantViolationException;
 import com.game.lottery.model.Conversion;
 import com.game.lottery.service.ledger.PointsAccountService.UserAccounts;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -23,6 +25,7 @@ import java.util.function.Function;
 import java.util.function.Supplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -140,6 +143,30 @@ class ConversionLedgerOpsTest {
         assertThat(result.clawbackPoints()).isEqualTo(P);
         assertThat(result.debtPoints()).isZero();
         assertThat(meterRegistry.counter(ConversionLedgerOps.DEBT_CREATED_METRIC).count()).isZero();
+    }
+
+    @Test
+    void postClawback_shouldPropagateDuplicate_whenReplayedWithSameKey() {
+        Conversion conversion = conversion(0, P);
+        given(ledgerService.post(any(), any())).willAnswer(invocation -> {
+            Function<LockedBalances, List<LedgerLeg>> builder = invocation.getArgument(1);
+            builder.apply(LedgerTestData.balances(ids, 0, 5000, 0, 0));
+            return Optional.of(txnId);
+        }).willThrow(new DuplicateLedgerTransactionException("Ledger transaction already posted"));
+
+        ops.postClawback(conversion, null, null);
+
+        assertThatThrownBy(() -> ops.postClawback(conversion, null, null))
+                .isInstanceOf(DuplicateLedgerTransactionException.class);
+    }
+
+    @Test
+    void postClawback_shouldThrowInvariantViolation_whenLedgerReturnsWithoutRunningBuilder() {
+        given(ledgerService.post(any(), any())).willReturn(Optional.of(txnId));
+
+        assertThatThrownBy(() -> ops.postClawback(conversion(0, P), null, null))
+                .isInstanceOf(LedgerInvariantViolationException.class)
+                .hasMessageContaining(":reversal");
     }
 
     @Test
