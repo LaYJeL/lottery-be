@@ -163,8 +163,8 @@ public class PhoneVerificationBindingService {
      * Audit snapshot: flag and masked phone; {@code releasedPhones} (masked, omitted when {@code null}) lists the
      * bindings an override to {@code false} released.
      */
-    @JsonInclude(JsonInclude.Include.NON_NULL)
-    record PhoneVerificationSnapshot(boolean phoneVerified, String phone, List<String> releasedPhones) {
+    record PhoneVerificationSnapshot(boolean phoneVerified, String phone,
+            @JsonInclude(JsonInclude.Include.NON_NULL) List<String> releasedPhones) {
 
         PhoneVerificationSnapshot(boolean phoneVerified, String phone) {
             this(phoneVerified, phone, null);

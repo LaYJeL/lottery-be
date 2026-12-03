@@ -1,5 +1,6 @@
 package com.game.lottery.service.phone;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.game.lottery.config.PhoneVerificationProperties;
 import com.game.lottery.dto.admin.AdminPhoneVerificationDto;
 import com.game.lottery.enums.AdminAuditAction;
@@ -260,6 +261,17 @@ class PhoneVerificationBindingServiceTest {
         verify(adminAuditService).record(AdminAuditAction.PHONE_VERIFICATION_OVERRIDE, "USER", userId,
                 new PhoneVerificationSnapshot(true, MASKED), new PhoneVerificationSnapshot(false, MASKED, List.of()),
                 "fraud review");
+    }
+
+    @Test
+    void snapshot_shouldOmitOnlyReleasedPhones_whenNull() throws Exception {
+        ObjectMapper mapper = new ObjectMapper();
+
+        assertThat(mapper.writeValueAsString(new PhoneVerificationSnapshot(true, null)))
+                .isEqualTo("{\"phoneVerified\":true,\"phone\":null}");
+        assertThat(mapper.writeValueAsString(new PhoneVerificationSnapshot(false, MASKED, List.of(MASKED))))
+                .isEqualTo("{\"phoneVerified\":false,\"phone\":\"" + MASKED + "\",\"releasedPhones\":[\""
+                        + MASKED + "\"]}");
     }
 
     private void targetUser(String phone, boolean phoneVerified) {
