@@ -2,6 +2,7 @@ package com.game.lottery.service.conversion;
 
 import com.game.lottery.config.ClicksProperties;
 import com.game.lottery.config.ConversionsProperties;
+import com.game.lottery.config.PointsProperties;
 import com.game.lottery.enums.ConversionEventKind;
 import com.game.lottery.enums.ConversionEventSource;
 import com.game.lottery.enums.ConversionStatus;
@@ -46,6 +47,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Supplier;
@@ -111,7 +113,7 @@ class ConversionServiceTest {
         service = new ConversionService(lockTimeouts, conversionLocks, conversionRepository, eventRepository,
                 identityRepository, clickRepository, rewardCalculator, pointsAccountService, ledgerOps,
                 new ConversionHistoryRecorder(historyRepository), stateResolver, new ConversionsProperties(),
-                new ClicksProperties(), meterRegistryProvider);
+                new ClicksProperties(), pointsProperties(), meterRegistryProvider);
         lenient().when(eventRepository.findByNetworkIdAndProviderEventKey(any(), anyString()))
                 .thenReturn(Optional.empty());
         lenient().when(eventRepository.save(any())).thenAnswer(inv -> {
@@ -237,6 +239,35 @@ class ConversionServiceTest {
     @Test
     void apply_shouldCreateUnderReview_whenPayoutAboveNetworkCap() {
         service.apply(bitlabs, bitlabsCredit("tx1", "20.0001", null), postbackEventId, NOW);
+
+        assertThat(savedConversion().getReviewReason()).isEqualTo("payout above network cap");
+        verifyNoInteractions(ledgerOps);
+    }
+
+    @Test
+    void apply_shouldApplyCapInTheNetworkCurrency_whenPostbackPaysInAnotherCurrency() {
+        // 19 EUR = 20 520 gross points > the 20 USD cap (20 000 gross points); a raw compare would pass it
+        service.apply(bitlabs, creditIn("tx-eur", "19.0000", "EUR"), postbackEventId, NOW);
+
+        assertThat(savedConversion().getStatus()).isEqualTo(ConversionStatus.UNDER_REVIEW);
+        assertThat(savedConversion().getReviewReason()).isEqualTo("payout above network cap");
+        verifyNoInteractions(ledgerOps);
+    }
+
+    @Test
+    void apply_shouldNotCap_whenForeignPayoutIsBelowTheCapAfterConversion() {
+        // 30 PLN = 7 500 gross points < 20 000; a raw compare (30 > 20) would send it to review
+        service.apply(bitlabs, creditIn("tx-pln", "30.0000", "PLN"), postbackEventId, NOW);
+
+        assertThat(savedConversion().getStatus()).isEqualTo(ConversionStatus.PENDING);
+        verify(ledgerOps).postPendingCredit(any(), anyString(), any());
+    }
+
+    @Test
+    void apply_shouldTreatAsAboveCap_whenTheNetworkCurrencyRateIsMissing() {
+        bitlabs.setPayoutCurrency("CHF");
+
+        service.apply(bitlabs, creditIn("tx-chf", "1.0000", "USD"), postbackEventId, NOW);
 
         assertThat(savedConversion().getReviewReason()).isEqualTo("payout above network cap");
         verifyNoInteractions(ledgerOps);
@@ -427,6 +458,17 @@ class ConversionServiceTest {
         lenient().when(clickRepository.findById(click.getClickId())).thenReturn(Optional.of(click));
         lenient().when(clickRepository.findByIdForUpdate(click.getClickId())).thenReturn(Optional.of(click));
         return click;
+    }
+
+    private static PointsProperties pointsProperties() {
+        PointsProperties properties = new PointsProperties();
+        properties.setPointsPerUnit(Map.of("USD", 1000L, "EUR", 1080L, "PLN", 250L));
+        return properties;
+    }
+
+    private static ParsedPostback creditIn(String tx, String amount, String currency) {
+        return new ParsedPostback(PostbackEventKind.CREDIT, "CREDIT:" + tx, tx, UID, null, new BigDecimal(amount),
+                currency, null, null, null, null, null);
     }
 
     private static AdvertiserNetwork network(NetworkAdapterType type) {

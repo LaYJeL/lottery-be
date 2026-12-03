@@ -2,6 +2,7 @@ package com.game.lottery.service.conversion;
 
 import com.game.lottery.config.ClicksProperties;
 import com.game.lottery.config.ConversionsProperties;
+import com.game.lottery.config.PointsProperties;
 import com.game.lottery.enums.ConversionEventKind;
 import com.game.lottery.enums.ConversionEventSource;
 import com.game.lottery.enums.ConversionStatus;
@@ -85,6 +86,7 @@ public class ConversionService {
     private final ConversionStateResolver stateResolver;
     private final ConversionsProperties conversionsProperties;
     private final ClicksProperties clicksProperties;
+    private final PointsProperties pointsProperties;
     private final MeterRegistry meterRegistry;
 
     /** Outcome of an apply, the conversion it concerns (if any) and a diagnostic message for the raw log. */
@@ -97,7 +99,8 @@ public class ConversionService {
             RewardCalculator rewardCalculator, PointsAccountService pointsAccountService,
             ConversionLedgerOps ledgerOps, ConversionHistoryRecorder historyRecorder,
             ConversionStateResolver stateResolver, ConversionsProperties conversionsProperties,
-            ClicksProperties clicksProperties, ObjectProvider<MeterRegistry> meterRegistry) {
+            ClicksProperties clicksProperties, PointsProperties pointsProperties,
+            ObjectProvider<MeterRegistry> meterRegistry) {
         this.lockTimeouts = lockTimeouts;
         this.conversionLocks = conversionLocks;
         this.conversionRepository = conversionRepository;
@@ -111,6 +114,7 @@ public class ConversionService {
         this.stateResolver = stateResolver;
         this.conversionsProperties = conversionsProperties;
         this.clicksProperties = clicksProperties;
+        this.pointsProperties = pointsProperties;
         this.meterRegistry = meterRegistry.getIfAvailable(() -> Metrics.globalRegistry);
     }
 
@@ -164,7 +168,9 @@ public class ConversionService {
             if (clickOffer.getMaxConversionsPerUser() != null) {
                 conversionLocks.lockOfferUser(clickOffer.getId(), plain.get().getUserId());
             }
-            click = clickRepository.findByIdForUpdate(parsed.clickId()).orElseThrow();
+            click = clickRepository.findByIdForUpdate(parsed.clickId()).orElseThrow(() ->
+                    // Clicks are never deleted, and the plain read above found it in this transaction
+                    new InternalInvariantException("Click vanished while locking clickId=" + parsed.clickId()));
             if (!click.getNetwork().getId().equals(network.getId())) {
                 log.warn("Postback click belongs to another network networkId={} clickId={}", network.getId(),
                         click.getClickId());
@@ -208,7 +214,7 @@ public class ConversionService {
         }
         if (network.getPostbackMode() == NetworkPostbackMode.QUARANTINE) {
             reviewReason = REASON_QUARANTINED;
-        } else if (payout.compareTo(network.getMaxPayoutPerConversion()) > 0) {
+        } else if (exceedsPayoutCap(network, payout, currency)) {
             reviewReason = REASON_PAYOUT_CAP;
         } else if (!currencyConfigured) {
             reviewReason = REASON_CURRENCY;
@@ -351,6 +357,32 @@ public class ConversionService {
             log.warn("bitlabs duplicate tx with different type ref={} existing={} received={}",
                     parsed.conversionRef(), existing.getRawType(), parsed.rawType());
         }
+    }
+
+    /**
+     * Spec 7.6.1 step 2.4, compared in the cap's unit: {@code max_payout_per_conversion} is in the network's payout
+     * currency, so a payout in another currency is compared through the configured points rates (gross points,
+     * {@code payout × rate(currency)} vs {@code cap × rate(network currency)}). A payout currency without a rate is
+     * left to the "currency not configured" review; a missing rate for the network's own currency counts as above
+     * the cap, because the cap cannot be checked.
+     */
+    private boolean exceedsPayoutCap(AdvertiserNetwork network, BigDecimal payout, String currency) {
+        BigDecimal cap = network.getMaxPayoutPerConversion();
+        if (currency.equals(network.getPayoutCurrency())) {
+            return payout.compareTo(cap) > 0;
+        }
+        Long payoutRate = pointsProperties.getPointsPerUnit().get(currency);
+        if (payoutRate == null) {
+            return false;
+        }
+        Long capRate = pointsProperties.getPointsPerUnit().get(network.getPayoutCurrency());
+        if (capRate == null) {
+            log.warn("No points rate for the network currency, payout cap not checkable networkId={} currency={}",
+                    network.getId(), network.getPayoutCurrency());
+            return true;
+        }
+        return payout.multiply(BigDecimal.valueOf(payoutRate))
+                .compareTo(cap.multiply(BigDecimal.valueOf(capRate))) > 0;
     }
 
     private static void warnOnCurrencyMismatch(AdvertiserNetwork network, ParsedPostback parsed, long points,
