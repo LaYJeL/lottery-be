@@ -470,3 +470,58 @@ code. The API contract is unchanged by every item below.
   (closeDisabled) and `RedeemConfirmModal.test.tsx` (cannot be dismissed while in flight, failure still shown).
   `CancelRedemptionModal` and the admin decision modals follow the same pattern and can adopt `closeDisabled` too.
   They were outside this finding's scope and are unchanged.
+* 2026-12-03 — B1 (`lottery-be`, admin CREDIT of a reinstated conversion): the spec contradicts itself. 8.4 says
+  CREDIT keeps the original `hold_until`. The L5 row of 6.4, which names the admin path at `cycle > 0`, and the
+  resolver path (7.6.2 step 8) say `hold_until = now + hold`. Decision: L5 wins for `cycle > 0`, and the 8.4
+  wording is read as cycle 0 only. `ConversionReviewService.credit` now sets
+  `hold_until = max(hold_until, now + HoldPeriods.holdDays(network.holdDays, null, max-hold-days))` when
+  `cycle > 0`, so a reinstatement held while the network was quarantined no longer skips the hold when an admin
+  credits it after the cycle-0 hold has run out. Cycle 0 is unchanged. Tests: `ConversionReviewIT`
+  (`credit_shouldStartFreshHold_…`), `ConversionReviewServiceTest` (fresh hold, later hold kept).
+* 2026-12-03 — B2 (`lottery-be`, admin phone override): deviation from 4.8 step 6. `verified = false` now releases
+  **all** active `phone_verifications` of the user (`released_at`, `released_by`), not only the binding of the
+  current profile phone. It does so also when the profile has no phone. Bindings still survive a phone change
+  (step 3). Before, an old number stayed bound for good: a later owner of a recycled number got 409
+  `PHONE_ALREADY_IN_USE` and no admin action could free it. The audit after-snapshot gains `releasedPhones` (masked,
+  oldest binding first, omitted from the other snapshots). Trade-off: un-verifying a user frees all their numbers.
+  For fraud, suspend the account instead. Tests: `PhoneVerificationIT`
+  (`adminOverrideFalse_shouldReleaseOldNumbersToo_…`), `PhoneVerificationBindingServiceTest`.
+* 2026-12-03 — B3 (`lottery-be`, redemption approve): the `REDEMPTION_APPROVE` audit row no longer uses
+  `adminNote` as its `reason`. `admin_audit_log.reason` is `VARCHAR(500)`, the note may have 1000 characters, and a
+  longer note failed the whole approval with a 500. The note stays in the after-snapshot (`adminNote`). The DTO
+  limit (1000) is unchanged. Tests: `RedemptionFlowIT` (1000-character note), `RedemptionAdminServiceTest`.
+* 2026-12-03 — B5 (`lottery-be`, idempotency reclaim): deviation from the 8.1 step 1 SQL. The reclaim of a stale
+  `IN_PROGRESS` claim also sets a **new id** (`UPDATE … SET id = :newId, created_at = …`), and `complete`/`release`
+  keep matching on the id, so the claim id acts as the claim's generation. A request that only stalled past
+  `in-progress-timeout` and fails later can no longer delete the claim its retry holds, which used to make the
+  retry roll back with a spurious 409. If the stalled request reaches `complete` instead, it now gets 0 rows and
+  rolls back. No schema change, and no foreign key references `idempotency_keys.id`. Duplicate effects were not
+  possible before either. Tests: `RedemptionFlowIT` (`reclaimedClaim_shouldSurviveLateRelease…`; the existing
+  reclaim test now looks the row up by key), `IdempotencyServiceTest`.
+* 2026-12-03 — B7 (`lottery-be`, `PUT /users/me`): `UserProvisioningService.updateProfile` takes the profile row
+  lock (`LockTimeouts.apply()`, then `findByUserIdForUpdate`) before reading anything when the request carries a
+  phone number, the same order OTP confirm and the admin override use. Before, a confirm of the old number that
+  committed between the unlocked read and the flush left `phone_verified = true` next to the new number (the
+  reset to false equalled the stale snapshot and was never written). Requests without a phone take no lock.
+  Tests: `PhoneVerificationIT` (`updateProfile_shouldResetFlag_whenConfirmOfOldNumberCommitsDuringPhoneChange`
+  holds the profile lock in a raw JDBC transaction and commits once the update waits), `UserProfilePhoneUpdateTest`.
+* 2026-12-03 — B8 (`lottery-be`): `updateProfile`, `markPhoneVerified`, `markPhoneUnverified`, `updateEmailLocal`
+  and `deactivateUser` throw `UserNotFoundException` (404 `USER_NOT_FOUND`) instead of
+  `IllegalStateException("User not found")`, which the generic handler answered with 400. `createUserSafe` keeps
+  its `IllegalStateException("User creation failed")`: that is not a not-found case and was outside the finding.
+  Test: `UserProvisioningLogicTest`.
+* 2026-12-03 — B9 (`lottery-be`, payout cap): deviation from the literal 7.6.1 step 2.4 comparison.
+  `max_payout_per_conversion` is in the network's payout currency, so a postback paying in another currency is now
+  compared through the configured points rates (`payout × rate(currency) > cap × rate(network currency)`). A payout
+  currency without a rate is still left to the "currency not configured" review. A missing rate for the network's
+  own currency counts as above the cap (WARN). Same-currency postbacks compare as before. The missing click after
+  the row lock (not reachable: clicks are never deleted) now throws `InternalInvariantException`. Test:
+  `ConversionServiceTest` (19 EUR above a 20 USD cap, 30 PLN below it, missing network rate).
+* 2026-12-03 — B12 (`lottery-be`, admin offers): an `ArithmeticException` from `RewardCalculator` (payout × points
+  rate beyond a `long`, possible only with a very large configured rate) is 400 `VALIDATION_FAILED` ("payout is too
+  large for the configured points rate …") instead of 500. The admin list shows `maxRewardPoints = 0` with a WARN
+  for a stored offer that stopped converting. Test: `OfferAdminServiceTest`.
+* 2026-12-03 — BE status after the code review fix: full suite (`./gradlew test`): 780 tests, 7 failures. All 7 are
+  the known baseline (`CompetitionEntryApprovalTest` ×4, `UserFlowIntegrationTest` ×2, `UserProvisioningCacheTest`
+  ×1). No Liquibase changeset was needed. The phone override audit snapshot change got a targeted re-run afterwards
+  (`PhoneVerificationBindingServiceTest`, `PhoneVerificationIT`: green).
