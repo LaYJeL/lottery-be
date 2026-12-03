@@ -5,6 +5,8 @@ import com.game.lottery.enums.AuthenticationProvider;
 import com.game.lottery.model.User;
 import com.game.lottery.model.UserOnboarding;
 import com.game.lottery.model.UserProfile;
+import com.game.lottery.persistence.LockTimeouts;
+import com.game.lottery.repository.UserProfileRepository;
 import com.game.lottery.repository.UserRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -35,6 +37,8 @@ public class UserProvisioningService {
     private final org.springframework.context.ApplicationEventPublisher eventPublisher;
     private final PhoneVerificationProperties phoneVerificationProperties;
     private final ReauthGuard reauthGuard;
+    private final UserProfileRepository userProfileRepository;
+    private final LockTimeouts lockTimeouts;
 
     @Transactional
     @Cacheable(value = CacheConfig.USERS_BY_SUB_CACHE, key = "#jwt.subject")
@@ -144,9 +148,18 @@ public class UserProvisioningService {
      * Updates the caller's profile. A phone change is normalized to E.164 (400 VALIDATION_FAILED if impossible),
      * requires a recent login (403 REAUTH_REQUIRED) and resets the verification flag (spec 4.8 steps 1 and 7).
      * {@code country} is an ISO-3166 alpha-2 code (validated by the request); blank clears it (spec 4.9).
+     * <p>
+     * A request with a phone number locks the profile row before anything is read, like OTP confirm and the admin
+     * override do. Without it, a confirm of the old number committing between our read and our flush would leave the
+     * flag {@code true}: our {@code phone_verified = false} would equal the stale snapshot and never be written.
      */
     @Transactional
     public void updateProfile(UUID userId, UserUpdateRequest request, Jwt jwt) {
+        if (request.getPhoneNumber() != null) {
+            lockTimeouts.apply();
+            userProfileRepository.findByUserIdForUpdate(userId)
+                    .orElseThrow(() -> new UserNotFoundException("User not found"));
+        }
         User user = userRepository.findById(userId)
                 .orElseThrow(() -> {
                     log.error("Attempt to update profile for non-existent user {}", userId);

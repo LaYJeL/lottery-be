@@ -14,10 +14,17 @@ import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.web.servlet.ResultActions;
 
+import javax.sql.DataSource;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -36,11 +43,15 @@ class PhoneVerificationIT extends IntegrationTestBase {
 
     private static final String SEND = "/api/v1/users/me/verification/phone/send";
     private static final String CONFIRM = "/api/v1/users/me/verification/phone/confirm";
+    private static final long LOCK_WAIT_SECONDS = 4;
+    private static final long LOCK_POLL_MILLIS = 20;
 
     @Autowired
     private CapturingSmsService sms;
     @Autowired
     private JdbcTemplate jdbcTemplate;
+    @Autowired
+    private DataSource dataSource;
 
     private String phone;
 
@@ -90,6 +101,49 @@ class PhoneVerificationIT extends IntegrationTestBase {
         confirm(user, code)
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.error").value("VERIFICATION_CODE_INVALID"));
+        assertThat(phoneVerified(user)).isFalse();
+    }
+
+    /**
+     * A confirm of the old number that commits while a phone change is running must not leave the new number marked
+     * verified: the profile update waits for the confirm's profile row lock and then resets the flag.
+     */
+    @Test
+    void updateProfile_shouldResetFlag_whenConfirmOfOldNumberCommitsDuringPhoneChange() throws Exception {
+        UUID user = UUID.randomUUID();
+        setPhone(user, phone);
+        String newPhone = randomPhone();
+
+        CompletableFuture<Integer> phoneChange;
+        try (Connection confirm = dataSource.getConnection()) {
+            // What confirmPhoneVerification does: profile row lock, then the flag, not committed yet
+            confirm.setAutoCommit(false);
+            try (PreparedStatement lock = confirm.prepareStatement(
+                    "SELECT user_id FROM lottery.user_profiles WHERE user_id = ? FOR UPDATE");
+                    PreparedStatement flag = confirm.prepareStatement(
+                            "UPDATE lottery.user_onboardings SET phone_verified = TRUE WHERE user_id = ?")) {
+                lock.setObject(1, user);
+                lock.executeQuery().close();
+                flag.setObject(1, user);
+                flag.executeUpdate();
+            }
+            phoneChange = CompletableFuture.supplyAsync(() -> {
+                try {
+                    return mockMvc.perform(put("/api/v1/users/me").with(userJwt(user))
+                                    .contentType(MediaType.APPLICATION_JSON)
+                                    .content("{\"phoneNumber\":\"" + newPhone + "\"}"))
+                            .andReturn().getResponse().getStatus();
+                } catch (Exception ex) {
+                    throw new IllegalStateException(ex);
+                }
+            });
+            awaitLockWaiter();
+            confirm.commit();
+        }
+
+        assertThat(phoneChange.get(LOCK_WAIT_SECONDS, TimeUnit.SECONDS)).isEqualTo(200);
+        assertThat(jdbcTemplate.queryForObject("SELECT phone FROM lottery.user_profiles WHERE user_id = ?",
+                String.class, user)).isEqualTo(newPhone);
         assertThat(phoneVerified(user)).isFalse();
     }
 
@@ -231,6 +285,21 @@ class PhoneVerificationIT extends IntegrationTestBase {
         return mockMvc.perform(put("/api/v1/admin/users/" + user + "/phone-verification").with(adminJwt(admin))
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("{\"verified\":" + verified + ",\"reason\":\"" + reason + "\"}"));
+    }
+
+    /** Waits until some backend of this database waits on a lock (the phone change blocked on the profile row). */
+    private void awaitLockWaiter() throws InterruptedException {
+        Instant deadline = Instant.now().plus(Duration.ofSeconds(LOCK_WAIT_SECONDS));
+        while (Instant.now().isBefore(deadline)) {
+            Long waiting = jdbcTemplate.queryForObject("""
+                    SELECT count(*) FROM pg_stat_activity
+                    WHERE datname = current_database() AND wait_event_type = 'Lock'""", Long.class);
+            if (waiting != null && waiting > 0) {
+                return;
+            }
+            Thread.sleep(LOCK_POLL_MILLIS);
+        }
+        throw new AssertionError("the phone change never waited on the profile row lock");
     }
 
     private boolean phoneVerified(UUID user) {

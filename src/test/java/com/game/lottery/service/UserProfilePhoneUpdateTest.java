@@ -7,11 +7,14 @@ import com.game.lottery.exception.ReauthRequiredException;
 import com.game.lottery.model.User;
 import com.game.lottery.model.UserOnboarding;
 import com.game.lottery.model.UserProfile;
+import com.game.lottery.persistence.LockTimeouts;
+import com.game.lottery.repository.UserProfileRepository;
 import com.game.lottery.repository.UserRepository;
 import com.game.lottery.security.ReauthGuard;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.context.ApplicationEventPublisher;
@@ -24,6 +27,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -38,6 +43,10 @@ class UserProfilePhoneUpdateTest {
     private ApplicationEventPublisher eventPublisher;
     @Mock
     private ReauthGuard reauthGuard;
+    @Mock
+    private UserProfileRepository userProfileRepository;
+    @Mock
+    private LockTimeouts lockTimeouts;
 
     private final UUID userId = UUID.randomUUID();
     private final Jwt jwt = Jwt.withTokenValue("t").header("alg", "none").subject("sub").build();
@@ -47,7 +56,7 @@ class UserProfilePhoneUpdateTest {
     @BeforeEach
     void setUp() {
         service = new UserProvisioningService(userRepository, eventPublisher, new PhoneVerificationProperties(),
-                reauthGuard);
+                reauthGuard, userProfileRepository, lockTimeouts);
         user = new User();
         user.setId(userId);
         UserProfile profile = UserProfile.empty(user);
@@ -57,6 +66,29 @@ class UserProfilePhoneUpdateTest {
         checklist.setPhoneVerified(true);
         user.setChecklist(checklist);
         when(userRepository.findById(userId)).thenReturn(Optional.of(user));
+        lenient().when(userProfileRepository.findByUserIdForUpdate(userId)).thenReturn(Optional.of(profile));
+    }
+
+    @Test
+    void updateProfile_shouldLockProfileRowBeforeReading_whenPhoneGiven() {
+        service.updateProfile(userId, phone("067 111 22 33"), jwt);
+
+        InOrder order = inOrder(lockTimeouts, userProfileRepository, userRepository);
+        order.verify(lockTimeouts).apply();
+        order.verify(userProfileRepository).findByUserIdForUpdate(userId);
+        order.verify(userRepository).findById(userId);
+    }
+
+    @Test
+    void updateProfile_shouldNotLockProfileRow_whenNoPhoneGiven() {
+        UserUpdateRequest request = new UserUpdateRequest();
+        request.setFirstName("Ivan");
+
+        service.updateProfile(userId, request, jwt);
+
+        verify(lockTimeouts, never()).apply();
+        verify(userProfileRepository, never()).findByUserIdForUpdate(any());
+        assertThat(user.getProfile().getFirstName()).isEqualTo("Ivan");
     }
 
     @Test

@@ -37,11 +37,18 @@ public class UserProvisioningLogicTest {
     @Mock
     private com.game.lottery.security.ReauthGuard reauthGuard;
 
+    @Mock
+    private com.game.lottery.repository.UserProfileRepository userProfileRepository;
+
+    @Mock
+    private com.game.lottery.persistence.LockTimeouts lockTimeouts;
+
     @org.junit.jupiter.api.BeforeEach
     void setUp() {
         System.out.println("DEBUG: userRepository is " + userRepository);
         userProvisioningService = new UserProvisioningService(userRepository, applicationEventPublisher,
-                new com.game.lottery.config.PhoneVerificationProperties(), reauthGuard);
+                new com.game.lottery.config.PhoneVerificationProperties(), reauthGuard, userProfileRepository,
+                lockTimeouts);
         System.out.println("DEBUG: userProvisioningService created: " + userProvisioningService);
     }
 
