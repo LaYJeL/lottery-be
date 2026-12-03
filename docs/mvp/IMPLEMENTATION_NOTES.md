@@ -291,7 +291,8 @@ code. The API contract is unchanged by every item below.
   application `Clock` (`DateTimeProvider` bean in `JpaAuditingConfig`). Without it, the redemption caps / matured-credit
   windows and the 90-day network stats would compare DB timestamps from the system clock with `Instant.now(clock)`,
   which breaks with the ITs' `MutableClock`. Production behaviour is unchanged (the `Clock` bean is the system UTC
-  clock).
+  clock). Slices that import `JpaAuditingConfig` without `ClockConfig` (`TransactionRepositoryTest`'s
+  `@DataJpaTest`) fall back to `Clock.systemUTC()`.
 * 2026-12-02 — Hold release (7.8): the keyset query binds `lastHoldUntil` / `lastId` as text cast to
   `timestamptz` / `uuid`, so the first page can start at `'-infinity'` exactly as written. A failure while recording
   a failed attempt is logged and the item is retried on the next run; nothing is thrown out of `releaseDue`. Release
@@ -303,3 +304,41 @@ code. The API contract is unchanged by every item below.
   `next_release_attempt_at`, `last_release_error`, `approved_at`) like a reinstatement and clears `review_reason`
   unless the events still mismatch. When the net of the events is ≤ 0, `reversal_reason` is the admin note.
   `APPLY_REVERSAL` stores the admin note as `reversal_reason` (the resolver's `note` argument).
+* 2026-12-03 — Idempotency (8.1): `created_at` / `expires_at` come from the application `Clock` (not SQL `now()`), so
+  TTL and in-progress staleness follow the ITs' `MutableClock`. The claim is "delete the expired row → `INSERT … ON
+  CONFLICT DO NOTHING` → read the existing row"; when the conflicting row disappears between the insert and the read
+  (released or purged concurrently) the claim is retried once, and a second miss answers 409
+  `IDEMPOTENCY_IN_PROGRESS`. A response body that cannot be stored or replayed (or a missing SHA-256 provider) raises
+  the new `IdempotencyStoreException` (500 `INTERNAL_ERROR`). Key format is validated in code (8–128 of
+  `[A-Za-z0-9_-]`, 400 `IDEMPOTENCY_KEY_REQUIRED`); re-auth is checked before the key, so a stale token neither
+  validates nor consumes it.
+* 2026-12-03 — Eligibility (8.2 step 4): `GET /redemptions/eligibility` lists all failing rules in rule order, with
+  `HAS_DEBT` right after `ACCOUNT_RESTRICTED`. On create, debt is not a separate eligibility step: the L6 builder
+  refuses it on the locked DEBT balance and maps it to 403 `ACCOUNT_RESTRICTED` (as 8.2 says for L6). The daily/weekly
+  cap windows are rolling: `created_at >= now − 24 h` / `now − 7 d` over `PENDING` + `APPROVED` redemptions.
+* 2026-12-03 — Admin redemptions (8.3, 9.2): the approve/reject responses return the voucher masked like the list
+  (`****` + last 4); the full code is only returned by `GET /admin/redemptions/{id}`, which writes a `VOUCHER_VIEW`
+  audit row (before/after `null`) when a code exists. `AdminRedemptionDto.userPhone` is the stored E.164 phone in full
+  (admin-only). The approve re-check of the user (account status, phone) reads the same `AdminUserStatsQuery` data the
+  list shows. `voucherCode` / `fulfillmentReference` are trimmed; blank counts as absent.
+* 2026-12-03 — Redemption options (9.2): the admin list is ordered `sortOrder, pointsCost, code`; `minPointsCost` is 0
+  when the option's face currency is no longer in `app.redemption.face-value-points-per-unit` (the list still loads,
+  saving such an option fails with 400). Optional fields default to `active = false` (an option is published
+  explicitly) and `sortOrder = 0`. Validation order: field formats → face-value floor (400 `VALIDATION_FAILED`,
+  message "points cost below the face-value floor: at least N …") → `BELOW_MIN_REDEMPTION` → duplicate code (409).
+* 2026-12-03 — Tests: the re-match IT lives in `HoldReleaseJobIT` (same job family); the admin postbacks IT inserts an
+  isolated network and its `postback_events` rows by JDBC so it does not depend on rows left by other ITs. Spec 12.2's
+  re-auth / missing-key cases run in `RedemptionControllerGuardTest` (slice with the real `RedemptionService`,
+  `ReauthGuard` and `IdempotencyService`, persistence mocked). `OpenApiDocsIT` boots with `SWAGGER_ENABLED=true` and
+  asserts `/v3/api-docs` lists every endpoint of 9.2 and Swagger UI is served (the default-off case stays in
+  `SecurityHardeningIT`).
+* 2026-12-03 — `@RateLimited` (10.3) verified on every listed endpoint: offers list, offerwall providers, points
+  balance/ledger/conversions, redemption options/eligibility/list → `read`; click → `click`; offerwall URL →
+  `offerwall`; redemption create/cancel → `redemption` (one shared bucket, covered by
+  `RedemptionControllerRateLimitTest`); phone confirm → `otp-confirm`; postback → `postback`. Admin endpoints are not
+  rate limited (10.3 lists none).
+* 2026-12-03 — BE-2b status: BE-2 items 5–8 done. Exit criteria met: `BitLabsPostbackIT`, `ConversionEventOrderingIT`,
+  `GenericPostbackIT`, `ConversionReviewIT`, `HoldReleaseJobIT`, `RedemptionFlowIT` green, ledger integrity asserted
+  after every IT (`IntegrationTestBase`); `OpenApiDocsIT` shows all new endpoints with `SWAGGER_ENABLED=true`. Full
+  suite (`./gradlew test`): 726 tests, 7 failures, all pre-existing baseline (`CompetitionEntryApprovalTest` ×4,
+  `UserFlowIntegrationTest` ×2 in both packages, `UserProvisioningCacheTest` ×1).
