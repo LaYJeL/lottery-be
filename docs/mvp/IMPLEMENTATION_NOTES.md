@@ -379,3 +379,81 @@ code. The API contract is unchanged by every item below.
   after every IT (`IntegrationTestBase`); `OpenApiDocsIT` shows all new endpoints with `SWAGGER_ENABLED=true`. Full
   suite (`./gradlew test`): 726 tests, 7 failures, all pre-existing baseline (`CompetitionEntryApprovalTest` ×4,
   `UserFlowIntegrationTest` ×2 in both packages, `UserProvisioningCacheTest` ×1).
+
+## BE review fix (review findings after BE-2b)
+
+* 2026-12-03 — `PostbackSourceAllowlist` (10.3) now refreshes in the background: a per-instance
+  `@Scheduled(fixedDelay = 60 s, initialDelay = 0)` job (no ShedLock, every instance needs its own snapshot) plus the
+  existing after-commit `reload()` on network saves. The request path only reads the snapshot. As a fallback (first
+  request before the first refresh, or a stalled scheduler: Boot's default scheduler has one thread shared with the
+  other jobs) a request that sees a snapshot older than 2 × 60 s runs **one** non-blocking reload (`tryLock` plus a
+  re-check); concurrent requests keep using the current snapshot and never queue. This replaces the BE-1b "reloads
+  lazily" note.
+* 2026-12-03 — Minimum CIDR prefix for `allowedIps`: new properties `app.networks.min-allowed-ipv4-prefix` (16) and
+  `app.networks.min-allowed-ipv6-prefix` (32), not listed in section 10 (additive). An entry written in IPv6 notation
+  (anything with `:`, IPv4-mapped forms included) is held to the IPv6 minimum. A broader entry is rejected at network
+  save with 400 `VALIDATION_FAILED` ("allowedIps entry '…' is too broad …"), so `0.0.0.0/0` can no longer satisfy the
+  TOKEN allowlist rule, and `PostbackSourceAllowlist` skips such entries (WARN), so they can never bypass the
+  `postback` bucket. The per-network check (7.6 step 5) still matches stored entries as written; no stored entry is
+  that broad (027 seeds a /29 and three single addresses). `IpAllowlist.parseEntry` is now the only entry parser
+  (admin validation, per-network check, rate-limit bypass); it trims surrounding whitespace.
+* 2026-12-03 — Filter-level 401/403 (no or invalid JWT, the `/api/v1/admin/**` URL rule) now return the `ErrorResponse`
+  JSON (`UNAUTHORIZED` "Authentication required" / `FORBIDDEN` "Access denied", same texts as
+  `GlobalExceptionHandler`) through `security/JsonSecurityErrorHandler`, registered both in `exceptionHandling` and in
+  `oauth2ResourceServer`. Spring's bearer-token handlers still set the status and the RFC 6750 `WWW-Authenticate`
+  header. This supersedes the BE-1a note that URL-rule denials keep Spring's empty bodies.
+* 2026-12-03 — Generic JDK exceptions (AGENTS.md 3.3): `InternalInvariantException` (500 `INTERNAL_ERROR`, generic
+  client message) for programming errors (unknown rate-limit policy, missing HMAC algorithm, impossible postback kind,
+  admin audit without actor, missing/duplicate postback adapter, `UNKNOWN_NETWORK` raw-log status) and
+  `OfferwallIdentityConflictException` (409 `CONCURRENT_UPDATE`) when both uid attempts collide. Neither is in the 9.3
+  table (additive, both through the `ApiException` handler). `ForwardedHeadersGuard` keeps `IllegalStateException`,
+  because 4.3 prescribes it.
+* 2026-12-03 — Redemption options: a face value whose price floor does not fit a `long` (17 integer digits × rate) is
+  400 `VALIDATION_FAILED` ("faceValue is too large …") instead of an `ArithmeticException` (500). The admin list shows
+  `minPointsCost = 0` with a WARN for a stored option whose floor stopped fitting (like the missing-currency case).
+* 2026-12-03 — `config/PublicBaseUrlGuard` checks `app.networks.public-base-url` on `ApplicationReadyEvent`: when
+  BitLabs is in use (offerwall enabled, or a secret configured under the BitLabs network code) outside the `local`
+  profile and the URL is not `https` or points to a loopback host, it logs ERROR. It never blocks startup: the ITs run
+  with `http://localhost` and no profile on purpose, and there is no production profile name to key a hard failure
+  on. `NetworksProperties` is now `@Validated` (absolute http(s) URL, prefix bounds 0–32 / 0–128), and `.env.example`
+  marks `APP_PUBLIC_API_BASE_URL` as required in deployed environments.
+* 2026-12-03 — `spring.jpa.open-in-view=false`. Three legacy read paths depended on the request-scoped session and
+  failed with `LazyInitializationException` without it, all fixed: `GET /users/me` (profile and checklist fetched with
+  `UserRepository.findWithProfileAndChecklistById`, an entity graph), `GET /competitions/my-entries` (the
+  `CompetitionService` read methods are now `@Transactional(readOnly = true)`), and `GET /wallet/transactions`
+  (`TransactionRepository.findByWalletId` fetches the payment method with an entity graph; the wallet read methods
+  stay non-transactional because `getOrCreateWallet` relies on the insert running in its own transaction for its race
+  handling). `OpenInViewDisabledIT` smoke-tests the user and admin read endpoints. Not covered by a test:
+  `PUT /users/me/email` and `DELETE /users/me` (Keycloak calls) and the legacy admin entry approve/reject.
+  Pre-existing and not fixed (out of scope): `GET /api/v1/admin/competitions` answers 500 against the seeded database
+  (`No enum constant CompetitionStatus.COMPLETED`, the same root cause as the `CompetitionEntryApprovalTest`
+  failures).
+* 2026-12-03 — Phone verification (4.8): `SmsService.isEnabled()` (default `true`, `DisabledSmsService` `false`) is
+  checked first, so 403 `FEATURE_DISABLED` comes before any lock, cap or binding check and has no side effects. The SMS
+  is sent from an `afterCommit` synchronization (directly when no transaction is active). A provider failure after
+  commit reaches the caller while the code row stays, so it counts toward the durable caps. Confirm compares codes
+  with `MessageDigest.isEqual`. This supersedes the BE-1b note that `sendSms` runs inside the send transaction.
+* 2026-12-03 — Re-match (7.6.3): the `postback.unmatched_events` query is now bounded to `[now − 90 d, now − 7 d)`, the
+  same lookback as the reversal sweep, and new changeset `028-index-conversion-events-received-at` adds
+  `idx_conversion_events_received_at` for both queries (the spec's 018–027 are unchanged). `conversion_events` is
+  append-only and has no `conversion_id` column, so the review's partial index / matched marker does not apply. An
+  unmatched event drops out of the gauge after 90 days, so the alert must be handled within about 83 days.
+* 2026-12-03 — Known MVP limitation: rate-limit buckets (10.3) live in per-instance Caffeine caches. With N instances
+  the effective limits are N × the configured ones, and a bucket that is idle for 10 minutes is evicted (reset). The
+  OTP send caps are durable in the database and unaffected. Before scaling out, move the buckets to a shared bucket4j
+  `ProxyManager` (PostgreSQL or Redis).
+* 2026-12-03 — `ConversionLedgerOps.postClawback`: the review's NPE path is not reachable with `LedgerServiceImpl` (a
+  replayed key throws `DuplicateLedgerTransactionException` before the leg builder runs, 6.6 step 3), but the split is
+  now checked and a ledger that returns without running the builder raises `LedgerInvariantViolationException`
+  instead of an NPE.
+* 2026-12-03 — Status after the BE review fix: full suite (`./gradlew test --rerun-tasks`): 763 tests, 7 failures, all
+  pre-existing baseline (`CompetitionEntryApprovalTest` ×4: seed uses `COMPLETED`; `UserFlowIntegrationTest` ×2 in
+  both packages and `UserProvisioningCacheTest` ×1: no database on `localhost:5434`). New or extended tests:
+  `SecurityErrorResponseTest`, `SecurityHardeningIT` (JSON 401/403), `PostbackSourceAllowlistTest` (background refresh,
+  single non-blocking reload under concurrency, broad entries skipped), `NetworkAdminServiceTest` (`0.0.0.0/0`, `::/0`,
+  `/8`, boundary prefixes), `PublicBaseUrlGuardTest`, `OpenInViewDisabledIT`, `UserVerificationServiceTest`
+  (feature flag first, after-commit send, wrong-length code), `RedemptionOptionServiceTest` (17-digit face value),
+  `ConversionLedgerOpsTest` (clawback replay), `HoldReleaseJobIT` (unmatched gauge lookback),
+  `GlobalExceptionHandlerTest` and `OfferwallIdentityServiceTest` (new exceptions). Still not verified here (no
+  Keycloak / browser in this environment): a fresh realm import with real tokens (`aud`, `auth_time`), Swagger UI in a
+  browser, and the joint BE+FE smoke test.
