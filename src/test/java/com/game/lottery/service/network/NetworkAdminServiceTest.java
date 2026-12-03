@@ -170,6 +170,36 @@ class NetworkAdminServiceTest {
     }
 
     @Test
+    void create_shouldRejectTooBroadRanges_whenAllowedIpsPrefixBelowMinimum() {
+        for (String broad : List.of("0.0.0.0/0", "::/0", "10.0.0.0/8", "128.0.0.0/1", "172.16.0.0/15",
+                "2001:db8::/31")) {
+            assertThatThrownBy(() -> service.create(genericRequest(new BigDecimal("0.3"), List.of(broad))))
+                    .as(broad)
+                    .isInstanceOf(InvalidRequestException.class)
+                    .hasMessageContaining("allowedIps")
+                    .hasMessageContaining("too broad");
+        }
+        verify(networkRepository, never()).saveAndFlush(any(AdvertiserNetwork.class));
+    }
+
+    @Test
+    void create_shouldAcceptMinimumPrefix_whenAllowedIpsAtConfiguredBoundary() {
+        service.create(genericRequest(new BigDecimal("0.3"), List.of("10.20.0.0/16", "2001:db8::/32", "1.2.3.4",
+                "2001:db8::1")));
+        ArgumentCaptor<AdvertiserNetwork> saved = ArgumentCaptor.forClass(AdvertiserNetwork.class);
+        verify(networkRepository).saveAndFlush(saved.capture());
+        assertThat(saved.getValue().getAllowedIps()).hasSize(4);
+    }
+
+    @Test
+    void create_shouldRejectTokenNetwork_whenOnlyAllowedIpIsCatchAll() {
+        GenericPostbackConfig token = withMode(HMAC_CONFIG, GenericSignatureMode.TOKEN);
+        assertThatThrownBy(() -> service.create(request("admitad", NetworkAdapterType.GENERIC, "admitad",
+                List.of("0.0.0.0/0"), "USD", new BigDecimal("0.3"), 7, token)))
+                .isInstanceOf(InvalidRequestException.class).hasMessageContaining("too broad");
+    }
+
+    @Test
     void create_shouldReject_whenTokenModeWithoutAllowedIps() {
         GenericPostbackConfig token = withMode(HMAC_CONFIG, GenericSignatureMode.TOKEN);
         assertThatThrownBy(() -> service.create(request("admitad", NetworkAdapterType.GENERIC, "admitad", List.of(),

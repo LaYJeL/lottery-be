@@ -23,4 +23,13 @@ public class NetworksProperties {
 
     /** {@code secret_ref -> secret}; env {@code APP_NETWORKS_SECRETS_<SECRETREF>} binds to key {@code <secretref>}. */
     private Map<String, String> secrets = new LinkedHashMap<>();
+
+    /**
+     * Shortest CIDR prefix accepted in a network's {@code allowedIps} for IPv4 notation. Broader ranges (e.g.
+     * {@code 0.0.0.0/0}) are rejected at save and never bypass the postback rate limit.
+     */
+    private int minAllowedIpv4Prefix = 16;
+
+    /** Shortest CIDR prefix accepted in a network's {@code allowedIps} for IPv6 notation (e.g. rejects {@code ::/0}). */
+    private int minAllowedIpv6Prefix = 32;
 }

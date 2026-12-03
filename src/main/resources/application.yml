@@ -101,6 +101,8 @@ app:
     secrets:
       bitlabs: ${BITLABS_APP_SECRET:}
       # further networks: env APP_NETWORKS_SECRETS_<SECRETREF> binds to key <secretref> (lowercase); restart required
+    min-allowed-ipv4-prefix: 16   # broader allowedIps ranges (e.g. 0.0.0.0/0) are rejected at save, skipped for 10.3
+    min-allowed-ipv6-prefix: 32
 
   postback:
     raw-log:

@@ -205,10 +205,12 @@ public class NetworkAdminService {
                 postbackMode, config);
     }
 
-    private static List<String> validateAllowedIps(List<String> rawAllowedIps) {
+    private List<String> validateAllowedIps(List<String> rawAllowedIps) {
         if (rawAllowedIps == null) {
             return List.of();
         }
+        int minIpv4Prefix = networksProperties.getMinAllowedIpv4Prefix();
+        int minIpv6Prefix = networksProperties.getMinAllowedIpv6Prefix();
         Set<String> result = new LinkedHashSet<>();
         for (String raw : rawAllowedIps) {
             String entry = raw == null ? "" : raw.trim();
@@ -216,6 +218,11 @@ public class NetworkAdminService {
             if (!IpAllowlist.isLiteralIpOrCidr(entry)) {
                 throw new InvalidRequestException("allowedIps entry is not a literal IP address or CIDR: '" + entry
                         + "'");
+            }
+            // A /0-style range would satisfy "TOKEN needs an allowlist" on paper while allowing every source
+            if (IpAllowlist.isBroaderThan(entry, minIpv4Prefix, minIpv6Prefix)) {
+                throw new InvalidRequestException("allowedIps entry '" + entry + "' is too broad: the prefix must be"
+                        + " at least /" + minIpv4Prefix + " for IPv4 and /" + minIpv6Prefix + " for IPv6");
             }
             result.add(entry);
         }
