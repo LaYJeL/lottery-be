@@ -7,6 +7,7 @@ import com.game.lottery.config.GameBalanceConfig;
 import com.game.lottery.config.PhoneVerificationProperties;
 import com.game.lottery.enums.PhoneVerificationMethod;
 import com.game.lottery.enums.VerificationType;
+import com.game.lottery.exception.FeatureDisabledException;
 import com.game.lottery.exception.InvalidRequestException;
 import com.game.lottery.exception.InvalidVerificationCodeException;
 import com.game.lottery.exception.PhoneAlreadyInUseException;
@@ -28,6 +29,8 @@ import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
 import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -48,6 +51,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -85,6 +89,7 @@ class UserVerificationServiceTest {
                 userProvisioningService, bindingService, new PhoneVerificationProperties(), gameBalanceConfig,
                 lockTimeouts, jdbcTemplate, Clock.fixed(NOW, ZoneOffset.UTC));
         profile.setPhone(RAW_PHONE);
+        when(smsService.isEnabled()).thenReturn(true);
         when(userProfileRepository.findByUserIdForUpdate(userId)).thenReturn(Optional.of(profile));
         when(verificationCodeRepository.findCreatedAtByUserSince(eq(userId), eq(VerificationType.PHONE_VERIFY), any()))
                 .thenReturn(List.of());
@@ -115,6 +120,38 @@ class UserVerificationServiceTest {
         assertThat(code.getExpiresAt()).isEqualTo(local(NOW).plusMinutes(5));
         verify(smsService).sendSms(eq(PHONE), anyString());
         verify(verificationCodeRepository, never()).deleteAll();
+    }
+
+    @Test
+    void initiatePhoneVerification_shouldThrowFeatureDisabledWithoutSideEffects_whenSmsDisabled() {
+        when(smsService.isEnabled()).thenReturn(false);
+        // Even a capped user gets FEATURE_DISABLED, not 429: the flag is checked before anything else
+        when(verificationCodeRepository.findCreatedAtByUserSince(eq(userId), eq(VerificationType.PHONE_VERIFY), any()))
+                .thenReturn(IntStream.range(0, 10).mapToObj(i -> local(NOW).minusMinutes(5)).toList());
+
+        assertThatThrownBy(() -> service.initiatePhoneVerification(userId))
+                .isInstanceOf(FeatureDisabledException.class);
+        verifyNoInteractions(lockTimeouts, userProfileRepository, verificationCodeRepository, bindingService,
+                jdbcTemplate);
+        verify(smsService, never()).sendSms(anyString(), anyString());
+    }
+
+    @Test
+    void initiatePhoneVerification_shouldSendOnlyAfterCommit_whenTransactionActive() {
+        TransactionSynchronizationManager.initSynchronization();
+        try {
+            service.initiatePhoneVerification(userId);
+
+            verify(verificationCodeRepository).save(any(VerificationCode.class));
+            verify(smsService, never()).sendSms(anyString(), anyString());
+            List<TransactionSynchronization> synchronizations = TransactionSynchronizationManager.getSynchronizations();
+            assertThat(synchronizations).hasSize(1);
+
+            synchronizations.get(0).afterCommit();
+            verify(smsService).sendSms(eq(PHONE), anyString());
+        } finally {
+            TransactionSynchronizationManager.clearSynchronization();
+        }
     }
 
     @Test
@@ -218,6 +255,18 @@ class UserVerificationServiceTest {
         assertThat(code.getConsumedAt()).isEqualTo(NOW);
         verify(verificationCodeRepository).save(code);
         verify(bindingService, never()).bind(any(), any(), any(), any());
+        verify(userProvisioningService, never()).markPhoneVerified(any());
+    }
+
+    @Test
+    void confirmPhoneVerification_shouldCountAttempt_whenCodeHasWrongLengthOrIsNull() {
+        VerificationCode code = openCode("123456", PHONE);
+
+        assertThatThrownBy(() -> service.confirmPhoneVerification(userId, "1234567"))
+                .isInstanceOf(InvalidVerificationCodeException.class);
+        assertThatThrownBy(() -> service.confirmPhoneVerification(userId, null))
+                .isInstanceOf(InvalidVerificationCodeException.class);
+        assertThat(code.getAttempts()).isEqualTo(2);
         verify(userProvisioningService, never()).markPhoneVerified(any());
     }
 

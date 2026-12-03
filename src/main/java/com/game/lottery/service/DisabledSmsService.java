@@ -17,4 +17,9 @@ public class DisabledSmsService implements SmsService {
     public void sendSms(String phoneNumber, String message) {
         throw new FeatureDisabledException("sms");
     }
+
+    @Override
+    public boolean isEnabled() {
+        return false;
+    }
 }

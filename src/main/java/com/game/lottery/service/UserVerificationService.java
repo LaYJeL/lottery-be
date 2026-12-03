@@ -4,6 +4,7 @@ import com.game.lottery.config.GameBalanceConfig;
 import com.game.lottery.config.PhoneVerificationProperties;
 import com.game.lottery.enums.PhoneVerificationMethod;
 import com.game.lottery.enums.VerificationType;
+import com.game.lottery.exception.FeatureDisabledException;
 import com.game.lottery.exception.InvalidRequestException;
 import com.game.lottery.exception.InvalidVerificationCodeException;
 import com.game.lottery.exception.RateLimitExceededException;
@@ -20,7 +21,11 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Duration;
@@ -62,9 +67,13 @@ public class UserVerificationService {
      * @throws InvalidRequestException     no or unnormalizable phone (400 VALIDATION_FAILED)
      * @throws com.game.lottery.exception.PhoneAlreadyInUseException number bound to another account (409)
      * @throws RateLimitExceededException  durable send cap reached (429 + Retry-After)
+     * @throws FeatureDisabledException    no SMS provider (403 FEATURE_DISABLED), checked first: no side effects
      */
     @Transactional
     public void initiatePhoneVerification(UUID userId) {
+        if (!smsService.isEnabled()) {
+            throw new FeatureDisabledException("sms");
+        }
         lockTimeouts.apply();
         // Serializes sends of one user, so the durable caps cannot be raced
         UserProfile profile = userProfileRepository.findByUserIdForUpdate(userId)
@@ -96,8 +105,8 @@ public class UserVerificationService {
                 .attempts(0)
                 .build());
 
-        smsService.sendSms(phone, "Your verification code: " + code);
-        log.info("Phone verification code sent userId={} phone={}", userId, PhoneNumbers.mask(phone));
+        // External call after commit (AGENTS.md 3.4/3.16): never hold the row and advisory locks during the send
+        sendAfterCommit(phone, "Your verification code: " + code, userId);
     }
 
     /**
@@ -132,7 +141,7 @@ public class UserVerificationService {
             verificationCodeRepository.save(record);
             throw invalid(userId, "phone changed after sending");
         }
-        if (code == null || !record.getCode().equals(code)) {
+        if (!codeMatches(record.getCode(), code)) {
             record.setAttempts(record.getAttempts() + 1);
             verificationCodeRepository.save(record);
             throw invalid(userId, "wrong code");
@@ -143,6 +152,32 @@ public class UserVerificationService {
         verificationCodeRepository.save(record);
         userProvisioningService.markPhoneVerified(userId);
         log.info("Phone verification successful userId={} phone={}", userId, PhoneNumbers.mask(currentPhone));
+    }
+
+    private void sendAfterCommit(String phone, String message, UUID userId) {
+        Runnable send = () -> {
+            smsService.sendSms(phone, message);
+            log.info("Phone verification code sent userId={} phone={}", userId, PhoneNumbers.mask(phone));
+        };
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    send.run();
+                }
+            });
+        } else {
+            send.run();
+        }
+    }
+
+    /** Constant-time comparison (like the postback signatures); only a length mismatch returns early. */
+    private static boolean codeMatches(String expected, String provided) {
+        if (expected == null || provided == null) {
+            return false;
+        }
+        return MessageDigest.isEqual(expected.getBytes(StandardCharsets.UTF_8),
+                provided.getBytes(StandardCharsets.UTF_8));
     }
 
     private void enforceSendCaps(List<LocalDateTime> userSends, List<LocalDateTime> phoneSends,
