@@ -67,7 +67,7 @@ public class UserControllerTest {
         UserOnboarding checklist = UserOnboarding.empty(user);
         user.setChecklist(checklist);
 
-        given(userRepository.findById(userId)).willReturn(Optional.of(user));
+        given(userRepository.findWithProfileAndChecklistById(userId)).willReturn(Optional.of(user));
 
         mockMvc.perform(get("/api/v1/users/me")
                 .with(jwt().jwt(j -> j.subject(userId.toString())))

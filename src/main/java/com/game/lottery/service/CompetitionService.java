@@ -43,6 +43,7 @@ public class CompetitionService {
     private final CompetitionEntryMapper competitionEntryMapper;
     private final LegacyFeatureProperties legacy;
 
+    @Transactional(readOnly = true)
     public org.springframework.data.domain.Page<CompetitionDto> getActiveCompetitions(UUID userId,
             org.springframework.data.domain.Pageable pageable) {
         org.springframework.data.domain.Page<Competition> competitions = competitionRepository
@@ -61,12 +62,14 @@ public class CompetitionService {
         return competitions.map(comp -> competitionMapper.toDto(comp, enteredCompetitionIds.contains(comp.getId())));
     }
 
+    @Transactional(readOnly = true)
     public List<CompetitionDto> getAllCompetitions() {
         return competitionRepository.findAll().stream()
                 .map(comp -> competitionMapper.toDto(comp, false)) // Admin view doesn't need isEntered logic usually
                 .collect(Collectors.toList());
     }
 
+    @Transactional(readOnly = true)
     public CompetitionDto getCompetitionById(UUID userId, UUID competitionId) {
         Competition competition = competitionRepository.findById(competitionId)
                 .orElseThrow(() -> new CompetitionNotFoundException("Competition not found with id: " + competitionId));
@@ -77,6 +80,7 @@ public class CompetitionService {
         return competitionMapper.toDto(competition, isEntered);
     }
 
+    @Transactional(readOnly = true)
     public List<CompetitionEntryDto> getMyEntries(UUID userId) {
         return competitionEntryRepository.findByUser_UserId(userId).stream()
                 .map(competitionEntryMapper::toDto)

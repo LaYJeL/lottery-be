@@ -37,7 +37,8 @@ public class UserController {
     public ResponseEntity<UserProfileDto> getMe() {
         UUID currentUserId = CurrentUser.get();
 
-        User user = userRepository.findById(currentUserId)
+        // Profile and checklist are rendered below, outside any transaction (open-in-view is off): fetch them now
+        User user = userRepository.findWithProfileAndChecklistById(currentUserId)
                 .orElseThrow(() -> new IllegalStateException("Current user not found in database"));
 
         // Publish Login Event (Async)

@@ -29,6 +29,8 @@ spring:
     # Separate migration-owner credentials are set ONLY as env vars in deployed environments (SPRING_LIQUIBASE_USER /
     # SPRING_LIQUIBASE_PASSWORD, relaxed binding) — never here, so Testcontainers ITs keep using the main DataSource (13).
   jpa:
+    # No EntityManager bound to the whole web request: services load what they render inside their transactions
+    open-in-view: false
     hibernate:
       ddl-auto: none
     properties:
