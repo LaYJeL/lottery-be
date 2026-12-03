@@ -149,6 +149,43 @@ code. The API contract is unchanged by every item below.
   unset `%VITE_KEYCLOAK_URL%` in `index.html` (FE-a note). Not done here: FE item 5, the joint smoke test against BE-2
   (needs the BE-2 endpoints, Keycloak and a BitLabs tunnel).
 
+## FE-fix (review findings on FE-a/FE-b) — `lottery-fe`
+
+* 2026-12-03 — No contract change: the review found the FE matching the implemented BE (paths, methods, fields,
+  enums, paging), so no FE type or service was changed to follow the BE.
+* 2026-12-03 — Network failure and idempotency (8.1, 11.6): Chrome and Edge reject a dropped connection with
+  `TypeError('Failed to fetch')`, and `authenticatedFetch` turned that into the maintenance page, which unmounted
+  `RedeemConfirmModal` and lost its key. A request that carries `X-Idempotency-Key` (today only
+  `POST /redemptions`) now rethrows without maintenance mode, so the modal shows its inline error and the retry
+  reuses the key. Other requests keep the legacy behaviour, and 503 still triggers maintenance on every request, as
+  2.12 and 11.4 require. `newIdempotencyKey` falls back to a `crypto.getRandomValues` UUID v4 when
+  `crypto.randomUUID` is missing (insecure context such as plain http on a LAN host).
+* 2026-12-03 — Admin queues (redemptions, conversions): when an action empties the last page after page 0, the
+  refresh returns `content: []` with a lower `totalPages`. `hooks/usePageClamp` then moves to the last page and shows a
+  loader rather than the empty state. Decision buttons are disabled while the list reloads. `useApiQuery` is
+  unchanged and still keeps the previous data, so other pages do not flash a skeleton on paging. After a refresh
+  removes the row button that opened a dialog, focus moves to the page heading: the `PageHeader` `h1` has
+  `tabIndex=-1` and `data-focus-fallback`. `Modal` uses the same fallback when the opener is already disconnected on
+  close. It saves body `overflow` once per modal stack, so stacked modals may close in any order.
+* 2026-12-03 — Network form bounds: the server range (`app.points.min-margin`/`max-margin`, `min-hold-days`, max 180)
+  is config, and no endpoint exposes it. The form shows the documented defaults (20–50 %, 7–180 days) as field
+  hints. The client checks stay looser (0 to under 100 %, 1–180 days), and the server decides with
+  `VALIDATION_FAILED`.
+* 2026-12-03 — Smaller fixes:
+  * `LanguageSwitcher` takes `variant: 'floating' | 'inline'` (Tailwind classes) instead of the `style` override the
+    Navbar passed.
+  * The points dashboard shows an `ErrorState` with retry when `GET /users/me` fails.
+  * Secondary dates and ids use `text-slate-400` for 4.5:1 contrast.
+  * The new forms' placeholders come from i18n: `profile.phonePlaceholder`, `profile.codePlaceholder`,
+    `admin.urlPlaceholder`, `admin.offers.countriesPlaceholder`, `admin.networks.signatureParamPlaceholder`, plus
+    `admin.networks.marginHint` and `holdDaysHint`, in en/ru/ua.
+* 2026-12-03 — Not changed: `/status` (`HomePage`) still shows the legacy hard-coded hero copy ("BIG WIN LOTTERY").
+  11.5 lists `/status` as unchanged and the page has no nav link, so neutral i18n copy is left for a follow-up. The
+  hard-coded placeholders in the legacy wallet, competition and task modals are also untouched (legacy code).
+* 2026-12-03 — Status after FE-fix: `npx vitest run` passes 162 tests in 28 files. `npx tsc -b` and `npx eslint .` are
+  clean, and `npm run build` succeeds with only the known `%VITE_KEYCLOAK_URL%` warning. FE item 5 (joint smoke test
+  against the BE with Keycloak and a BitLabs tunnel) is still not done.
+
 ## BE-1b (spec 13 / BE-1 items 6–10)
 
 * 2026-12-02 — Changesets 018–025 and 027 are the spec SQL (5.2–5.11) verbatim. 026 (4.9) is generated from a
