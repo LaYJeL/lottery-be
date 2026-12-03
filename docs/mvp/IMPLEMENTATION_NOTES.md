@@ -457,3 +457,16 @@ code. The API contract is unchanged by every item below.
   `GlobalExceptionHandlerTest` and `OfferwallIdentityServiceTest` (new exceptions). Still not verified here (no
   Keycloak / browser in this environment): a fresh realm import with real tokens (`aud`, `auth_time`), Swagger UI in a
   browser, and the joint BE+FE smoke test.
+
+## Code review fix (2026-12-03)
+
+* 2026-12-03 — F2 (`lottery-fe`, redeem dialog): Escape, a backdrop click and the X button could close
+  `RedeemConfirmModal` while the redemption POST was still running. A late success still reached the page through
+  `onSuccess`, but a late failure set its error on unmounted content, so the user saw nothing (a silent failure).
+  `Modal` now has a `closeDisabled` prop that ignores all three and disables the X button. `RedeemConfirmModal`
+  keeps `isSubmitting` in its wrapper and sets `closeDisabled` while the request is in flight, so the error is
+  shown and the same idempotency key is still there for a retry (spec 8.1, 11.6). This also stops a second option
+  from being opened mid-request, which the first request's success would have closed. Tests: `Modal.test.tsx`
+  (closeDisabled) and `RedeemConfirmModal.test.tsx` (cannot be dismissed while in flight, failure still shown).
+  `CancelRedemptionModal` and the admin decision modals follow the same pattern and can adopt `closeDisabled` too.
+  They were outside this finding's scope and are unchanged.
