@@ -11,9 +11,11 @@ import org.springframework.test.web.servlet.ResultActions;
 import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.within;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -68,6 +70,43 @@ class ConversionReviewIT extends PostbackItSupport {
         assertThat(ledgerTransactions(credited.getId(), "CONVERSION_PENDING_CREDIT")).isEqualTo(1);
         assertThat(auditRows(credited.getId())).isEqualTo(1);
         assertThat(historyActors(credited.getId())).contains(adminId);
+    }
+
+    /**
+     * A reinstatement received while the network was quarantined and credited by an admin after the cycle-0 hold ran
+     * out must start a fresh hold (L5), not be released by the next hold-release run.
+     */
+    @Test
+    void credit_shouldStartFreshHold_whenReinstatedConversionIsCreditedAfterTheOriginalHoldEnded() throws Exception {
+        UUID userId = newUser();
+        String tx = uniqueTx();
+        bitlabsCallback(credit(bitlabsUid(userId), tx, "1.00")).andExpect(status().isOk());
+        clock.advance(Duration.ofDays(31));
+        releaseDue();
+        assertThat(bitlabsConversion(tx).getStatus()).isEqualTo(ConversionStatus.APPROVED);
+        bitlabsCallback(reconciliation("r" + tx, tx, "-1.00")).andExpect(status().isOk());
+        assertThat(bitlabsConversion(tx).getStatus()).isEqualTo(ConversionStatus.REVERSED);
+        setBitlabsMode("QUARANTINE");
+        bitlabsCallback(reconciliation("rr" + tx, tx, "1.00")).andExpect(status().isOk());
+        setBitlabsMode("ACTIVE");
+        Conversion underReview = bitlabsConversion(tx);
+        assertThat(underReview.getStatus()).isEqualTo(ConversionStatus.UNDER_REVIEW);
+        assertThat(underReview.getCycle()).isEqualTo(1);
+        assertThat(underReview.getHoldUntil()).isBefore(clock.instant());
+
+        clock.advance(Duration.ofDays(1));
+        review(underReview.getId(), "CREDIT", adminId)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("PENDING"));
+
+        Conversion credited = bitlabsConversion(tx);
+        assertThat(credited.getHoldUntil()).isCloseTo(clock.instant().plus(Duration.ofDays(bitlabs.getHoldDays())),
+                within(1, ChronoUnit.MINUTES));
+        releaseDue();
+        assertThat(bitlabsConversion(tx).getStatus()).isEqualTo(ConversionStatus.PENDING);
+        assertThat(balance(userId).pending()).isEqualTo(POINTS_PER_USD);
+        assertThat(balance(userId).available()).isZero();
+        assertThat(ledgerTransactions(credited.getId(), "CONVERSION_REINSTATE_CREDIT")).isEqualTo(1);
     }
 
     @Test

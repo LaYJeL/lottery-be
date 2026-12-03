@@ -1,5 +1,6 @@
 package com.game.lottery.service.conversion;
 
+import com.game.lottery.config.ConversionsProperties;
 import com.game.lottery.dto.admin.AdminConversionDto;
 import com.game.lottery.dto.admin.ReviewConversionRequest;
 import com.game.lottery.enums.AdminAuditAction;
@@ -32,6 +33,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Locale;
@@ -62,6 +64,7 @@ public class ConversionReviewService {
     private final ConversionStateResolver stateResolver;
     private final AdminAuditService adminAuditService;
     private final ConversionMapper conversionMapper;
+    private final ConversionsProperties conversionsProperties;
     private final Clock clock;
 
     /** Audit snapshot of the reviewed state (no payout secrets exist on a conversion; the action is in "after"). */
@@ -109,7 +112,10 @@ public class ConversionReviewService {
 
     /**
      * {@code UNDER_REVIEW} → recompute the points with the snapshot margin and apply the net of the reference's
-     * events: credited (L1 at cycle 0, L5 at cycle &gt; 0, original {@code hold_until} kept) or reversed (no ledger).
+     * events: credited or reversed (no ledger). Credited at cycle 0: L1, original {@code hold_until} kept (8.4).
+     * Credited at cycle &gt; 0 (a reinstatement held while the network was quarantined): L5 with a fresh hold,
+     * {@code hold_until = max(hold_until, now + hold)}, as the L5 row of 6.4 and the resolver path (7.6.2 step 8)
+     * prescribe; the cycle-0 hold has usually run out by then.
      */
     private void credit(Conversion c, String note, UUID adminId, Instant now) {
         requireUnderReview(c, ConversionReviewAction.CREDIT);
@@ -164,6 +170,13 @@ public class ConversionReviewService {
         c.setLastReleaseError(null);
         c.setReviewRequired(mismatch);
         c.setReviewReason(mismatch ? ConversionStateResolver.REASON_MISMATCH : null);
+        if (c.getCycle() > 0) {
+            Instant freshHold = now.plus(Duration.ofDays(HoldPeriods.holdDays(c.getNetwork().getHoldDays(), null,
+                    conversionsProperties.getMaxHoldDays())));
+            if (c.getHoldUntil() == null || c.getHoldUntil().isBefore(freshHold)) {
+                c.setHoldUntil(freshHold);
+            }
+        }
         conversionRepository.flush();
         pointsAccountService.ensureUserAccounts(c.getUserId());
         UUID txnId = (c.getCycle() == 0 ? ledgerOps.postPendingCredit(c, CREDIT_DESCRIPTION, adminId)

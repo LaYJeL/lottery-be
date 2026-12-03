@@ -1,5 +1,6 @@
 package com.game.lottery.service.conversion;
 
+import com.game.lottery.config.ConversionsProperties;
 import com.game.lottery.dto.admin.AdminConversionDto;
 import com.game.lottery.dto.admin.ReviewConversionRequest;
 import com.game.lottery.enums.AdminAuditAction;
@@ -114,7 +115,8 @@ class ConversionReviewServiceTest {
                 .reviewReason("network quarantined").holdUntil(NOW.plus(Duration.ofDays(20))).build();
         service = new ConversionReviewService(conversionRepository, eventRepository, conversionLocks, lockTimeouts,
                 rewardCalculator, pointsAccountService, ledgerOps, new ConversionHistoryRecorder(historyRepository),
-                stateResolver, adminAuditService, new ConversionMapperImpl(), Clock.fixed(NOW, ZoneOffset.UTC));
+                stateResolver, adminAuditService, new ConversionMapperImpl(), new ConversionsProperties(),
+                Clock.fixed(NOW, ZoneOffset.UTC));
         lenient().when(conversionRepository.findReferenceById(conversion.getId()))
                 .thenReturn(Optional.of(reference(network.getId(), REF)));
         lenient().when(conversionRepository.findByIdForUpdate(conversion.getId()))
@@ -174,7 +176,24 @@ class ConversionReviewServiceTest {
         assertThat(conversion.getCycle()).isEqualTo(1);
         assertThat(conversion.getReversedAt()).isNull();
         assertThat(conversion.getReversalReason()).isNull();
+        // a fresh hold from the admin decision (network hold 30 d), not the original NOW + 20 d
+        assertThat(conversion.getHoldUntil()).isEqualTo(NOW.plus(Duration.ofDays(30)));
         verify(ledgerOps, never()).postPendingCredit(any(), any(), any());
+    }
+
+    @Test
+    void review_shouldKeepLaterHoldUntil_whenCreditingCycleAboveZeroBeforeTheOriginalHoldEnds() {
+        conversion.setCycle(1);
+        conversion.setHoldUntil(NOW.plus(Duration.ofDays(45)));
+        add(ConversionEventKind.CREDIT, "1.0000");
+        add(ConversionEventKind.REVERSAL, "-1.0000");
+        add(ConversionEventKind.REINSTATEMENT, "1.0000");
+        given(ledgerOps.postReinstateCredit(conversion, "Offer reward", adminId)).willReturn(Optional.of(txnId));
+
+        service.review(conversion.getId(), request(ConversionReviewAction.CREDIT));
+
+        assertThat(conversion.getStatus()).isEqualTo(ConversionStatus.PENDING);
+        assertThat(conversion.getHoldUntil()).isEqualTo(NOW.plus(Duration.ofDays(45)));
     }
 
     @Test
