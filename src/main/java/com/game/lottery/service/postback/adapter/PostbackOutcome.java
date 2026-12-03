@@ -1,6 +1,7 @@
 package com.game.lottery.service.postback.adapter;
 
 import com.game.lottery.enums.PostbackProcessingStatus;
+import com.game.lottery.exception.InternalInvariantException;
 
 /**
  * Result of handling one postback (spec 7.2, 7.7). All values except {@link #UNKNOWN_NETWORK} (no row is written)
@@ -25,7 +26,7 @@ public enum PostbackOutcome {
     /** The raw-log status of this outcome. */
     public PostbackProcessingStatus toProcessingStatus() {
         if (this == UNKNOWN_NETWORK) {
-            throw new IllegalStateException("UNKNOWN_NETWORK has no raw-log row");
+            throw new InternalInvariantException("UNKNOWN_NETWORK has no raw-log row");
         }
         return PostbackProcessingStatus.valueOf(name());
     }

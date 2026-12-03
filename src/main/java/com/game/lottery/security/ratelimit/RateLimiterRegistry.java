@@ -1,8 +1,9 @@
 package com.game.lottery.security.ratelimit;
 
-import com.game.lottery.config.RateLimitProperties;
 import com.game.lottery.config.RateLimitProperties.KeyType;
 import com.game.lottery.config.RateLimitProperties.Policy;
+import com.game.lottery.config.RateLimitProperties;
+import com.game.lottery.exception.InternalInvariantException;
 import com.game.lottery.exception.RateLimitExceededException;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
@@ -59,7 +60,7 @@ public class RateLimiterRegistry {
         Policy policy = properties.getPolicies().get(policyName);
         if (policy == null) {
             // Programming error (typo in @RateLimited); surfaces in the controller tests
-            throw new IllegalStateException("Unknown rate-limit policy: " + policyName);
+            throw new InternalInvariantException("Unknown rate-limit policy: " + policyName);
         }
         if (policy.skipAllowlistedSources() && postbackSourceAllowlist.isAllowlisted(remoteIp)) {
             return;

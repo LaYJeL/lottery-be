@@ -87,6 +87,21 @@ class GlobalExceptionHandlerTest {
     }
 
     @Test
+    void apiException_shouldHideDetails_whenInternalInvariantBroken() throws Exception {
+        mockMvc.perform(get(BASE + "/internal-invariant").with(user()))
+                .andExpect(status().isInternalServerError())
+                .andExpect(jsonPath("$.error").value("INTERNAL_ERROR"))
+                .andExpect(jsonPath("$.message").value("An unexpected error occurred. Please contact support."));
+    }
+
+    @Test
+    void apiException_shouldReturn409_whenOfferwallIdentityConflicts() throws Exception {
+        mockMvc.perform(get(BASE + "/identity-conflict").with(user()))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error").value("CONCURRENT_UPDATE"));
+    }
+
+    @Test
     void apiException_shouldRenderNotEligible_whenEligibleFromPresent() throws Exception {
         mockMvc.perform(get(BASE + "/not-eligible").with(user()))
                 .andExpect(status().isForbidden())
@@ -278,6 +293,16 @@ class GlobalExceptionHandlerTest {
         @GetMapping(BASE + "/ledger-invariant")
         String ledgerInvariant() {
             throw new LedgerInvariantViolationException("legs do not sum to zero for account 123");
+        }
+
+        @GetMapping(BASE + "/internal-invariant")
+        String internalInvariant() {
+            throw new InternalInvariantException("Unknown rate-limit policy: typo");
+        }
+
+        @GetMapping(BASE + "/identity-conflict")
+        String identityConflict() {
+            throw new OfferwallIdentityConflictException("uid collisions");
         }
 
         @GetMapping(BASE + "/not-eligible")

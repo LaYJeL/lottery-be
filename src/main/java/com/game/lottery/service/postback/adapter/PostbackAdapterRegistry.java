@@ -1,6 +1,7 @@
 package com.game.lottery.service.postback.adapter;
 
 import com.game.lottery.enums.NetworkAdapterType;
+import com.game.lottery.exception.InternalInvariantException;
 import org.springframework.stereotype.Component;
 
 import java.util.EnumMap;
@@ -18,7 +19,7 @@ public class PostbackAdapterRegistry {
     public PostbackAdapterRegistry(List<PostbackAdapter> adapters) {
         for (PostbackAdapter adapter : adapters) {
             if (this.adapters.putIfAbsent(adapter.type(), adapter) != null) {
-                throw new IllegalStateException("Two postback adapters for type " + adapter.type());
+                throw new InternalInvariantException("Two postback adapters for type " + adapter.type());
             }
         }
     }
@@ -27,7 +28,7 @@ public class PostbackAdapterRegistry {
     public PostbackAdapter get(NetworkAdapterType type) {
         PostbackAdapter adapter = adapters.get(type);
         if (adapter == null) {
-            throw new IllegalStateException("No postback adapter for type " + type);
+            throw new InternalInvariantException("No postback adapter for type " + type);
         }
         return adapter;
     }

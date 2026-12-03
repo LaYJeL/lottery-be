@@ -1,5 +1,7 @@
 package com.game.lottery.service.postback;
 
+import com.game.lottery.exception.InternalInvariantException;
+
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import java.nio.charset.StandardCharsets;
@@ -28,7 +30,7 @@ public final class HmacUtils {
             return HexFormat.of().formatHex(mac.doFinal(data.getBytes(StandardCharsets.UTF_8)));
         } catch (GeneralSecurityException ex) {
             // HmacSHA1 / HmacSHA256 are mandatory JCA algorithms; reaching this is a programming error
-            throw new IllegalStateException("HMAC algorithm unavailable: " + algorithm, ex);
+            throw new InternalInvariantException("HMAC algorithm unavailable: " + algorithm, ex);
         }
     }
 

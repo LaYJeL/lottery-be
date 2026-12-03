@@ -9,6 +9,7 @@ import com.game.lottery.enums.NetworkAdapterType;
 import com.game.lottery.enums.NetworkPostbackMode;
 import com.game.lottery.enums.PostbackEventKind;
 import com.game.lottery.exception.CurrencyNotConfiguredException;
+import com.game.lottery.exception.InternalInvariantException;
 import com.game.lottery.model.AdvertiserNetwork;
 import com.game.lottery.model.Click;
 import com.game.lottery.model.Conversion;
@@ -133,7 +134,7 @@ public class ConversionService {
         return switch (parsed.kind()) {
             case CREDIT -> credit(network, parsed, postbackEventId, now);
             case REVERSAL, REINSTATEMENT -> event(network, parsed, postbackEventId, now);
-            case IGNORE, NEEDS_REVIEW -> throw new IllegalArgumentException("Kind is not applied: " + parsed.kind());
+            case IGNORE, NEEDS_REVIEW -> throw new InternalInvariantException("Kind is not applied: " + parsed.kind());
         };
     }
 

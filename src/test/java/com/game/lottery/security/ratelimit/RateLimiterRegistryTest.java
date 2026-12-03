@@ -3,6 +3,7 @@ package com.game.lottery.security.ratelimit;
 import com.game.lottery.config.RateLimitProperties;
 import com.game.lottery.config.RateLimitProperties.KeyType;
 import com.game.lottery.config.RateLimitProperties.Policy;
+import com.game.lottery.exception.InternalInvariantException;
 import com.game.lottery.exception.RateLimitExceededException;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -114,6 +115,6 @@ class RateLimiterRegistryTest {
     @Test
     void consume_shouldFailFast_whenPolicyUnknown() {
         assertThatThrownBy(() -> registry.consume("typo", UUID.randomUUID(), IP))
-                .isInstanceOf(IllegalStateException.class);
+                .isInstanceOf(InternalInvariantException.class);
     }
 }

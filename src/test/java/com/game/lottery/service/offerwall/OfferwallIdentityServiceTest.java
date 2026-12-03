@@ -1,5 +1,6 @@
 package com.game.lottery.service.offerwall;
 
+import com.game.lottery.exception.OfferwallIdentityConflictException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
@@ -13,6 +14,7 @@ import java.util.Set;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -70,6 +72,19 @@ class OfferwallIdentityServiceTest {
                 .thenReturn(List.of(), List.of(), List.of("createdUid000000000000"));
 
         assertThat(service.getOrCreate(userId, networkId)).isEqualTo("createdUid000000000000");
+        verify(jdbcTemplate, times(2)).update(anyString(), any(Object[].class));
+    }
+
+    @Test
+    void getOrCreate_shouldThrowConflict_whenEveryAttemptCollides() {
+        OfferwallIdentityService service = new OfferwallIdentityService(jdbcTemplate, Clock.systemUTC());
+        when(jdbcTemplate.queryForList(anyString(), eq(String.class), eq(userId), eq(networkId)))
+                .thenReturn(List.of());
+
+        assertThatThrownBy(() -> service.getOrCreate(userId, networkId))
+                .isInstanceOf(OfferwallIdentityConflictException.class)
+                .satisfies(ex -> assertThat(((OfferwallIdentityConflictException) ex).getErrorCode())
+                        .isEqualTo("CONCURRENT_UPDATE"));
         verify(jdbcTemplate, times(2)).update(anyString(), any(Object[].class));
     }
 }

@@ -1,5 +1,6 @@
 package com.game.lottery.service.offerwall;
 
+import com.game.lottery.exception.OfferwallIdentityConflictException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -62,7 +63,8 @@ public class OfferwallIdentityService {
             }
             log.warn("Offerwall uid collision for networkId={}, retrying", networkId);
         }
-        throw new IllegalStateException("Could not create an offerwall identity for networkId=" + networkId);
+        throw new OfferwallIdentityConflictException("Could not create an offerwall identity for networkId="
+                + networkId);
     }
 
     private List<String> find(UUID userId, UUID networkId) {

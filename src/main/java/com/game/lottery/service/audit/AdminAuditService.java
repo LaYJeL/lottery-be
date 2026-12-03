@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.game.lottery.dto.admin.AdminAuditLogDto;
 import com.game.lottery.enums.AdminAuditAction;
+import com.game.lottery.exception.InternalInvariantException;
 import com.game.lottery.mapper.AdminAuditLogMapper;
 import com.game.lottery.model.AdminAuditLog;
 import com.game.lottery.repository.AdminAuditLogRepository;
@@ -49,7 +50,7 @@ public class AdminAuditService {
         UUID actorId = CurrentUser.get();
         if (actorId == null) {
             // Programming error: admin changes always run in an authenticated request
-            throw new IllegalStateException("Admin audit requires an authenticated actor");
+            throw new InternalInvariantException("Admin audit requires an authenticated actor");
         }
         AdminAuditLog row = AdminAuditLog.builder()
                 .actorId(actorId)
