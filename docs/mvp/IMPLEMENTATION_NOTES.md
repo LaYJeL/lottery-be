@@ -531,3 +531,62 @@ code. The API contract is unchanged by every item below.
   could leave the flag true with no active binding). `UserOnboarding` now has `@DynamicUpdate`, like `UserProfile`.
   Test: `PhoneVerificationIT.onboardingUpdate_shouldKeepConcurrentPhoneFlag_whenOtherChecklistFlagChanges` (failed
   before, passes now). Full suite after this change: 782 tests, the same 7 baseline failures.
+
+## Legacy test fixes (2026-12-03)
+
+The 7 backend tests that already failed before the MVP (spec 2.14 baseline) now pass. None of their assertions was
+removed or loosened. Draw, winner and random logic is untouched, and the legacy competition features stay frozen
+behind `app.features.legacy.*` (all `false` by default, still covered by `LegacyFreezeIT`).
+
+* 2026-12-03 — `CompetitionEntryApprovalTest` ×4 and `GET /api/v1/admin/competitions` (500 against the seeded
+  database). Root cause: the legacy seed changesets `013-seed-competitions-v2` and `016-seed-additional-competitions`
+  insert 5 past competitions (end time in 2025) with `status = 'COMPLETED'`. `CompetitionStatus` has never had that
+  value: the enum (`DRAFT, ACTIVE, ENDED, CANCELLED`) and both seed files came in the same commit (`f20a5d5`), and
+  `competitions.status` is a plain `VARCHAR(50)` with no check constraint, so nothing caught the mismatch. Hibernate
+  then throws `No enum constant CompetitionStatus.COMPLETED` on every query that loads such a row: the admin list
+  (`findAll`) and the test's `competitionRepository.deleteAll()` in `@BeforeEach`.
+  * Decision: a data fix, not a new enum constant. New changeset `029-map-legacy-competition-status`
+    (`UPDATE lottery.competitions SET status = 'ENDED' WHERE status = 'COMPLETED'`). Reasons: no code ever wrote or
+    read `COMPLETED` for a competition (it appears only in the seed YAML); the frontend's `CompetitionStatus` type is
+    also `'DRAFT' | 'ACTIVE' | 'ENDED' | 'CANCELLED'`, so a new constant would reach the FE as an unknown value;
+    `ENDED` already means "over", which is what the seeds meant; and the seed changesets themselves must not be
+    edited (they are applied already, and editing them would change their checksums). No draw or winner logic reads
+    this column. The changeset has no rollback, because rows that were `COMPLETED` cannot be told apart from `ENDED`
+    ones afterwards.
+  * Second cause, hidden behind the first: since the MVP's legacy freeze (4.1), `joinCompetition` throws 403
+    `FEATURE_DISABLED` for a paid competition while `app.features.legacy.paid-competitions-enabled` is `false`. The
+    test builds a competition with entry fee 10 to exercise the legacy approval workflow, so it now sets
+    `@TestPropertySource(properties = "app.features.legacy.paid-competitions-enabled=true")` for its own context
+    only. The wallet stays mocked there, so no money moves. The production default is unchanged.
+  * Regression test: `LegacyCompetitionStatusIT` (on `IntegrationTestBase`): after all migrations every stored
+    competition status is a `CompetitionStatus` name, and `GET /api/v1/admin/competitions` answers 200 with the seeded
+    "Winter Photography 2025" as `ENDED`. Both tests failed before 029 and pass with it.
+* 2026-12-03 — `UserFlowIntegrationTest` (both packages) and `UserProvisioningCacheTest`. Root cause: they were the
+  only `@SpringBootTest`s without Testcontainers, so they used the `application.yml` datasource
+  (`localhost:5434`) and failed with "connection refused" when nothing listened there. If a local PostgreSQL did
+  listen there, they ran Liquibase and wrote users into it. All three now extend `IntegrationTestBase` (own
+  PostgreSQL container, real security filter chain, crons and rate limits off).
+  * The two user-flow tests also called endpoints that 4.8 step 5 deleted (`/api/v1/users/me/phone/otp|verify`),
+    so with a database alone they would have failed with 404. They now use the current
+    `/api/v1/users/me/verification/phone/send|confirm` with the `VerificationConfirmRequest` body, and run with
+    `@ActiveProfiles("local")`, so the real `MockSmsService` is active (outside `local` the send fails closed with
+    403 `FEATURE_DISABLED`). They still read the OTP from `lottery.verification_codes`, as local development does.
+  * Instead of `addFilters = false` plus a static mock of `CurrentUser`, the requests carry `userJwt(userId)`.
+    The token has `auth_time`, which `ReauthGuard` needs for the phone change (4.8 step 7). The pre-created user's
+    `keycloakSub` is therefore the user id, which the JWT subject must match (the same id rule as provisioning).
+  * `@Transactional` was removed from both tests (`IntegrationTestBase` asks for fresh random users instead), so
+    every request commits as in production. The `integration` test no longer wipes `users` and
+    `verification_codes` in `@BeforeEach`. It picks its own user's code instead of `findAll().get(0)`, and reloads
+    the user with `findWithProfileAndChecklistById`, because profile and checklist are lazy outside a transaction.
+    The asserted states are unchanged: NEW before, phone stored as E.164 and still NEW after the profile update,
+    `phone_verified = true` and BASIC after confirming. The root-package test still asserts `firstName`,
+    `phoneNumber` and `verificationLevel` over `GET /users/me`.
+  * `UserProvisioningCacheTest` keeps its mocked `UserRepository` and its assertions (one repository lookup for
+    two calls, cache entry present). Only its context moved onto the Testcontainers base.
+  * The legacy `PhoneVerificationDto` and `PhoneVerificationRequest` DTOs are now unused (the BE-1b note kept them
+    only for these tests). They were left in place to keep this change to tests and one changeset; they can be
+    deleted.
+* 2026-12-03 — Status after the legacy test fixes: full suite (`./gradlew test --rerun-tasks`, run in a separate
+  worktree with `SPRING_DATASOURCE_URL` pointed at a closed port, so that any test still using the
+  `application.yml` datasource would fail instead of writing to a local database): 784 tests, 0 failures (782 + the 2
+  new `LegacyCompetitionStatusIT` tests). The spec 2.14 baseline of 7 failures is gone.

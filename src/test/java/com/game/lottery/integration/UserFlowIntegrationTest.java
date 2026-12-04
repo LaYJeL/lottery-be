@@ -1,26 +1,17 @@
 package com.game.lottery.integration;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.game.lottery.dto.PhoneVerificationDto;
 import com.game.lottery.dto.UserUpdateRequest;
+import com.game.lottery.dto.VerificationConfirmRequest;
 import com.game.lottery.enums.VerificationLevel;
 import com.game.lottery.model.User;
 import com.game.lottery.repository.UserRepository;
 import com.game.lottery.repository.VerificationCodeRepository;
-import com.game.lottery.security.CurrentUser;
-import org.junit.jupiter.api.BeforeEach;
+import com.game.lottery.support.IntegrationTestBase;
 import org.junit.jupiter.api.Test;
-import org.mockito.MockedStatic;
-import org.mockito.Mockito;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
-import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
-import org.springframework.security.test.context.support.WithMockUser;
 import org.springframework.test.context.ActiveProfiles;
-import org.springframework.test.web.servlet.MockMvc;
-
-import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDate;
 import java.util.UUID;
@@ -30,14 +21,17 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-@SpringBootTest
-@AutoConfigureMockMvc(addFilters = false) // Bypass security for this test flow (we mock CurrentUser/SecurityContext)
-@ActiveProfiles("test")
-@Transactional
-public class UserFlowIntegrationTest {
+/**
+ * Registration to BASIC verification through the real security filter chain on a Testcontainers database. Runs with
+ * the {@code local} profile so the mock SMS sender is active (outside {@code local} sending fails closed, spec 4.8
+ * step 5). Not {@code @Transactional}: every request commits as in production, and each run uses a fresh random user
+ * instead of wiping the shared tables.
+ */
+@ActiveProfiles("local")
+class UserFlowIntegrationTest extends IntegrationTestBase {
 
-    @Autowired
-    private MockMvc mockMvc;
+    private static final String SEND_OTP = "/api/v1/users/me/verification/phone/send";
+    private static final String CONFIRM_OTP = "/api/v1/users/me/verification/phone/confirm";
 
     @Autowired
     private UserRepository userRepository;
@@ -48,19 +42,6 @@ public class UserFlowIntegrationTest {
     @Autowired
     private ObjectMapper objectMapper;
 
-    // We need to bypass the JWT extraction in Controller/Service or mock
-    // CurrentUser.
-    // Since controllers use CurrentUser.get(), we can mock that static method.
-    // However, ensureUserExists uses JWT.
-    // For integration test, we can manually create the user first, then simulate
-    // the flow.
-
-    @BeforeEach
-    void cleanUp() {
-        verificationCodeRepository.deleteAll();
-        userRepository.deleteAll();
-    }
-
     @Test
     void fullUserFlow_fromRegistrationToBasicVerification() throws Exception {
         UUID userId = UUID.randomUUID();
@@ -69,54 +50,59 @@ public class UserFlowIntegrationTest {
         // We'll manually insert the user as if they just logged in
         createInitialUser(userId);
 
-        try (MockedStatic<CurrentUser> currentUserMock = Mockito.mockStatic(CurrentUser.class)) {
-            currentUserMock.when(CurrentUser::get).thenReturn(userId);
+        // 2. Initial state check: Should be NEW
+        User user = loadUser(userId);
+        assertThat(user.getProfile().getVerificationLevel()).isEqualTo(VerificationLevel.NEW);
+        assertThat(user.getChecklist().isPhoneVerified()).isFalse();
 
-            // 2. Initial state check: Should be NEW
-            User user = userRepository.findById(userId).orElseThrow();
-            assertThat(user.getProfile().getVerificationLevel()).isEqualTo(VerificationLevel.NEW);
-            assertThat(user.getChecklist().isPhoneVerified()).isFalse();
+        // 3. Update Profile (Add Phone Number & other fields)
+        UserUpdateRequest updateRequest = UserUpdateRequest.builder()
+                .firstName("Jane")
+                .lastName("Doe")
+                .middleName("Marie")
+                .phoneNumber("+1234567890")
+                .country("US")
+                .birthDate(LocalDate.of(1990, 1, 1))
+                .build();
 
-            // 3. Update Profile (Add Phone Number & other fields)
-            UserUpdateRequest updateRequest = UserUpdateRequest.builder()
-                    .firstName("Jane")
-                    .lastName("Doe")
-                    .middleName("Marie")
-                    .phoneNumber("+1234567890")
-                    .country("US")
-                    .birthDate(LocalDate.of(1990, 1, 1))
-                    .build();
+        mockMvc.perform(put("/api/v1/users/me").with(userJwt(userId))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(updateRequest)))
+                .andExpect(status().isOk());
 
-            mockMvc.perform(put("/api/v1/users/me")
-                    .contentType(MediaType.APPLICATION_JSON)
-                    .content(objectMapper.writeValueAsString(updateRequest)))
-                    .andExpect(status().isOk());
+        // Verify update
+        user = loadUser(userId);
+        assertThat(user.getProfile().getPhone()).isEqualTo("+1234567890");
+        assertThat(user.getProfile().getVerificationLevel()).isEqualTo(VerificationLevel.NEW); // Still NEW because
+                                                                                               // phone not verified
 
-            // Verify update
-            user = userRepository.findById(userId).orElseThrow();
-            assertThat(user.getProfile().getPhone()).isEqualTo("+1234567890");
-            assertThat(user.getProfile().getVerificationLevel()).isEqualTo(VerificationLevel.NEW); // Still NEW because
-                                                                                                   // phone not verified
+        // 4. Request OTP
+        mockMvc.perform(post(SEND_OTP).with(userJwt(userId)))
+                .andExpect(status().isOk());
 
-            // 4. Request OTP
-            mockMvc.perform(post("/api/v1/users/me/phone/otp"))
-                    .andExpect(status().isOk());
+        // 5. Retrieve OTP from DB (Simulating user checking SMS)
+        String code = verificationCodeRepository.findAll().stream()
+                .filter(c -> c.getUserId().equals(userId))
+                .findFirst()
+                .orElseThrow()
+                .getCode();
 
-            // 5. Retrieve OTP from DB (Simulating user checking SMS)
-            String code = verificationCodeRepository.findAll().get(0).getCode();
+        // 6. Verify OTP
+        VerificationConfirmRequest verifyRequest = new VerificationConfirmRequest(code);
+        mockMvc.perform(post(CONFIRM_OTP).with(userJwt(userId))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(verifyRequest)))
+                .andExpect(status().isOk());
 
-            // 6. Verify OTP
-            PhoneVerificationDto verifyRequest = new PhoneVerificationDto(code);
-            mockMvc.perform(post("/api/v1/users/me/phone/verify")
-                    .contentType(MediaType.APPLICATION_JSON)
-                    .content(objectMapper.writeValueAsString(verifyRequest)))
-                    .andExpect(status().isOk());
+        // 7. Verify Final State: Should be BASIC
+        user = loadUser(userId);
+        assertThat(user.getChecklist().isPhoneVerified()).isTrue();
+        assertThat(user.getProfile().getVerificationLevel()).isEqualTo(VerificationLevel.BASIC);
+    }
 
-            // 7. Verify Final State: Should be BASIC
-            user = userRepository.findById(userId).orElseThrow();
-            assertThat(user.getChecklist().isPhoneVerified()).isTrue();
-            assertThat(user.getProfile().getVerificationLevel()).isEqualTo(VerificationLevel.BASIC);
-        }
+    /** Profile and checklist are lazy and the test runs without a transaction, so fetch them with the user. */
+    private User loadUser(UUID userId) {
+        return userRepository.findWithProfileAndChecklistById(userId).orElseThrow();
     }
 
     private void createInitialUser(UUID userId) {
@@ -124,7 +110,7 @@ public class UserFlowIntegrationTest {
         // We do manual to save time and rely on DB state
         User user = User.builder()
                 .id(userId)
-                .keycloakSub("test-sub-" + userId)
+                .keycloakSub(userId.toString()) // the JWT subject (userJwt) that identifies this user
                 .accountStatus(com.game.lottery.enums.AccountStatus.ACTIVE)
                 .authProvider(com.game.lottery.enums.AuthenticationProvider.LOCAL)
                 .build();
