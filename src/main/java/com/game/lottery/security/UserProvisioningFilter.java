@@ -1,5 +1,6 @@
 package com.game.lottery.security;
 
+import com.game.lottery.exception.ApiException;
 import com.game.lottery.service.UserProvisioningService;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
@@ -10,6 +11,7 @@ import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 import org.springframework.web.filter.OncePerRequestFilter;
+import org.springframework.web.servlet.HandlerExceptionResolver;
 
 import java.io.IOException;
 import java.util.UUID;
@@ -19,6 +21,11 @@ import java.util.UUID;
 public class UserProvisioningFilter extends OncePerRequestFilter {
 
     private final UserProvisioningService userProvisioningService;
+    /**
+     * MVC's exception resolver chain: a domain exception from provisioning is thrown outside handler invocation, so
+     * {@code GlobalExceptionHandler} only renders it (as {@code ErrorResponse}, spec 9.3) when it is handed over here.
+     */
+    private final HandlerExceptionResolver handlerExceptionResolver;
 
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain filterChain)
@@ -27,7 +34,15 @@ public class UserProvisioningFilter extends OncePerRequestFilter {
             Authentication auth = SecurityContextHolder.getContext().getAuthentication();
 
             if (auth instanceof JwtAuthenticationToken jwtAuth) {
-                UUID userId = userProvisioningService.ensureUserExists(jwtAuth.getToken());
+                UUID userId;
+                try {
+                    userId = userProvisioningService.ensureUserExists(jwtAuth.getToken());
+                } catch (ApiException e) {
+                    if (handlerExceptionResolver.resolveException(request, response, null, e) == null) {
+                        throw e;
+                    }
+                    return;
+                }
                 // Never log the Authentication / token / claims (PII); userId and URI only.
                 log.debug("Provisioned userId={} uri={}", userId, request.getRequestURI());
                 CurrentUser.set(userId);

@@ -12,6 +12,7 @@ import lombok.extern.slf4j.Slf4j;
 import com.game.lottery.config.CacheConfig;
 import com.game.lottery.config.PhoneVerificationProperties;
 import com.game.lottery.dto.UserUpdateRequest;
+import com.game.lottery.exception.InternalInvariantException;
 import com.game.lottery.exception.InvalidRequestException;
 import com.game.lottery.exception.UserNotFoundException;
 import com.game.lottery.persistence.PgErrors;
@@ -83,6 +84,10 @@ public class UserProvisioningService {
      * lookup and insert therefore run in their own transaction: when a concurrent request commits the same user first,
      * our insert fails with a unique violation at commit, that transaction is rolled back, and the user committed by
      * the other request is read in a new transaction (before, the duplicate key surfaced as HTTP 500).
+     * <p>
+     * A unique violation that the retry cannot explain (still no user with this {@code keycloak_sub}, e.g. a row with
+     * id = sub that belongs to another subject) is broken data, not a race: it is logged with the violated constraint
+     * and fails with {@link InternalInvariantException} (500 {@code INTERNAL_ERROR}).
      */
     @Cacheable(value = CacheConfig.USERS_BY_SUB_CACHE, key = "#jwt.subject")
     public UUID ensureUserExists(Jwt jwt) {
@@ -96,11 +101,20 @@ public class UserProvisioningService {
             if (!PgErrors.UNIQUE_VIOLATION.equals(PgErrors.sqlState(e).orElse(null))) {
                 throw e;
             }
-            log.info("User {} was provisioned by a concurrent request; using the existing row", sub);
-            userId = provisioningTransaction.execute(status -> findAndSync(jwt, sub)
-                    .orElseThrow(() -> new IllegalStateException("User creation failed", e)));
+            String constraint = PgErrors.constraintName(e).orElse("unknown constraint");
+            Optional<UUID> existing = provisioningTransaction.execute(status -> findAndSync(jwt, sub));
+            if (existing == null || existing.isEmpty()) {
+                log.error("Provisioning of user {} failed: unique violation on {}, but no user with this keycloak_sub "
+                        + "exists (conflicting row, not a concurrent first request)", sub, constraint);
+                throw new InternalInvariantException("User provisioning conflict on " + constraint, e);
+            }
+            log.info("User {} was provisioned by a concurrent request (unique violation on {}); using the existing row",
+                    sub, constraint);
+            userId = existing.get();
         }
 
+        // Daily login signal for LOGIN tasks: published on every cache miss, also for existing users (counted once
+        // per day by GamificationService)
         eventPublisher.publishEvent(new com.game.lottery.event.TaskActionEvent(this, userId,
                 com.game.lottery.enums.TaskActionType.LOGIN, 1));
         return userId;
@@ -115,41 +129,52 @@ public class UserProvisioningService {
                 });
     }
 
+    /**
+     * Fills profile values the user has not set yet from the token, and takes over the token's {@code email_verified}
+     * only for the address that is stored. It runs on every {@code users_by_sub} cache miss, while the access token
+     * still carries the claims of the login (and a profile edit in the app never changes the names in Keycloak), so it
+     * never overwrites a value the user changed in the app ({@link #updateProfile}, {@link #updateEmailLocal}): before,
+     * every cache miss reverted those edits to the token's values.
+     */
     private void syncUserData(User user, Jwt jwt) {
         boolean changed = false;
         UserProfile profile = user.getProfile();
 
         String email = jwt.getClaimAsString("email");
-        if (email != null && !email.equals(profile.getEmail())) {
+        if (isBlank(profile.getEmail()) && !isBlank(email)) {
             profile.setEmail(email);
-            // If email changed, maybe reset verification?
-            // Keycloak usually verifies email before issuing token with email_verified=true
             changed = true;
         }
 
-        // Sync email_verified status from Token
+        // Keycloak verifies the address it puts into the token; that says nothing about another stored address
         Boolean emailVerified = jwt.getClaimAsBoolean("email_verified");
-        if (emailVerified != null && emailVerified != user.getChecklist().isEmailVerified()) {
+        if (emailVerified != null && email != null && email.equalsIgnoreCase(profile.getEmail())
+                && emailVerified != user.getChecklist().isEmailVerified()) {
             user.getChecklist().setEmailVerified(emailVerified);
             changed = true;
         }
 
         String givenName = jwt.getClaimAsString("given_name");
-        if (givenName != null && !givenName.equals(profile.getFirstName())) {
+        if (isBlank(profile.getFirstName()) && !isBlank(givenName)) {
             profile.setFirstName(givenName);
             changed = true;
         }
 
         String familyName = jwt.getClaimAsString("family_name");
-        if (familyName != null && !familyName.equals(profile.getLastName())) {
+        if (isBlank(profile.getLastName()) && !isBlank(familyName)) {
             profile.setLastName(familyName);
             changed = true;
         }
 
         if (changed) {
+            user.getChecklist().syncFromProfile(profile);
             userRepository.save(user);
             log.info("Synced user data from Keycloak token for user {}", user.getId());
         }
+    }
+
+    private static boolean isBlank(String value) {
+        return value == null || value.isBlank();
     }
 
     private UUID createUser(Jwt jwt, String sub) {

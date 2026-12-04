@@ -11,6 +11,7 @@ import org.springframework.security.oauth2.jwt.Jwt;
 import javax.sql.DataSource;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -22,6 +23,9 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
  * First login of a new user (found by the joint smoke test): the SPA fires several API calls at once, and every one of
@@ -53,10 +57,10 @@ class UserProvisioningRaceIT extends IntegrationTestBase {
         try (Connection other = dataSource.getConnection()) {
             // A concurrent first request: its insert is done but not committed yet
             other.setAutoCommit(false);
-            insertUser(other, userId);
+            insertUser(other, userId, userId.toString());
 
             Future<UUID> provisioned = executor.submit(() -> userProvisioningService.ensureUserExists(jwt(userId)));
-            awaitBackendWaitingOnLock();   // our insert waits on the uncommitted users_pkey entry
+            awaitBackendBlockedBy(backendPid(other));   // our insert waits on the uncommitted users_pkey entry
             other.commit();
 
             assertThat(provisioned.get(TIMEOUT_SECONDS, TimeUnit.SECONDS)).isEqualTo(userId);
@@ -85,12 +89,29 @@ class UserProvisioningRaceIT extends IntegrationTestBase {
                 Integer.class, userId)).isEqualTo(1);
     }
 
+    @Test
+    void ensureUserExists_shouldAnswer500ErrorResponse_whenRowWithTheSameIdBelongsToAnotherSubject() throws Exception {
+        // Not a concurrent first request: the unique violation stays after the retry, because the row with
+        // id = sub has another keycloak_sub (broken data). Domain exception, rendered as ErrorResponse JSON.
+        UUID userId = UUID.randomUUID();
+        try (Connection connection = dataSource.getConnection()) {
+            insertUser(connection, userId, "other-" + userId);
+        }
+
+        mockMvc.perform(get("/api/v1/users/me").with(userJwt(userId)))
+                .andExpect(status().isInternalServerError())
+                .andExpect(jsonPath("$.status").value(500))
+                .andExpect(jsonPath("$.error").value("INTERNAL_ERROR"))
+                .andExpect(jsonPath("$.path").value("/api/v1/users/me"));
+        assertThat(usersWithSub(userId)).isZero();
+    }
+
     private static Jwt jwt(UUID userId) {
         return Jwt.withTokenValue("token").header("alg", "none").subject(userId.toString())
                 .claim("email", userId + "@example.com").claim("email_verified", true).build();
     }
 
-    private static void insertUser(Connection connection, UUID userId) throws Exception {
+    private static void insertUser(Connection connection, UUID userId, String keycloakSub) throws Exception {
         for (String sql : List.of(
                 "insert into lottery.users (id, keycloak_sub) values (?, ?)",
                 "insert into lottery.user_profiles (user_id) values (?)",
@@ -98,7 +119,7 @@ class UserProvisioningRaceIT extends IntegrationTestBase {
             try (PreparedStatement statement = connection.prepareStatement(sql)) {
                 statement.setObject(1, userId);
                 if (sql.contains("keycloak_sub")) {
-                    statement.setString(2, userId.toString());
+                    statement.setString(2, keycloakSub);
                 }
                 statement.executeUpdate();
             }
@@ -111,14 +132,26 @@ class UserProvisioningRaceIT extends IntegrationTestBase {
         return count == null ? 0 : count;
     }
 
-    /** Polls pg_stat_activity until another backend waits on a lock, max 10 s. */
-    private void awaitBackendWaitingOnLock() throws InterruptedException {
+    private static int backendPid(Connection connection) throws Exception {
+        try (PreparedStatement statement = connection.prepareStatement("select pg_backend_pid()");
+                ResultSet rs = statement.executeQuery()) {
+            rs.next();
+            return rs.getInt(1);
+        }
+    }
+
+    /**
+     * Polls until a backend is blocked by {@code blockerPid} (our provisioning insert waiting on the uncommitted row of
+     * the other connection), max 10 s. Any other lock wait in the database does not count, so the commit below can
+     * only happen after our insert really ran into the concurrent one and the retry path is exercised.
+     */
+    private void awaitBackendBlockedBy(int blockerPid) throws InterruptedException {
         long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
         while (System.nanoTime() < deadline) {
-            Integer waiting = jdbcTemplate.queryForObject(
-                    "select count(*) from pg_stat_activity where wait_event_type = 'Lock' and datname = current_database()",
-                    Integer.class);
-            if (waiting != null && waiting > 0) {
+            Integer blocked = jdbcTemplate.queryForObject(
+                    "select count(*) from pg_stat_activity where ? = any(pg_blocking_pids(pid))",
+                    Integer.class, blockerPid);
+            if (blocked != null && blocked > 0) {
                 return;
             }
             Thread.sleep(20);
