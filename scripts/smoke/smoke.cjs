@@ -4,7 +4,7 @@
  * docker-compose infrastructure (lottery-db, Keycloak), the backend on :8088 and the frontend on :5173.
  * See scripts/smoke/README.md for the setup. Uses the globally installed `playwright` package (no new dependency).
  *
- *   node scripts/smoke/smoke.cjs                 # full scenario
+ *   node scripts/smoke/smoke.cjs                 # full scenario, output in <os temp dir>/lottery-smoke
  *   SMOKE_OUT=/tmp/smoke node scripts/smoke/smoke.cjs
  *
  * It changes the LOCAL database directly in three places (documented in the README): it moves hold_until into the
@@ -16,22 +16,46 @@
  */
 'use strict';
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { execFileSync } = require('child_process');
-const { chromium } = require('playwright');
+const { chromium } = loadPlaywright();
 const { buildSignedUrl, send, readDotEnv } = require('./bitlabs-postback.cjs');
 
 const env = { ...readDotEnv(path.resolve(__dirname, '../../.env')), ...process.env };
 const FE = (env.SMOKE_FE_URL || 'http://localhost:5173').replace(/\/$/, '');
 const API = (env.SMOKE_API_URL || 'http://localhost:8088').replace(/\/$/, '');
 const PUBLIC_BASE = env.APP_PUBLIC_API_BASE_URL || API;
-const OUT = env.SMOKE_OUT || '/tmp/claude-0/smoke';
+const OUT = env.SMOKE_OUT || path.join(os.tmpdir(), 'lottery-smoke');
 const DB_CONTAINER = env.SMOKE_DB_CONTAINER || 'lottery-db';
 const RUN = Date.now().toString(36);              // makes ids unique, so the script can run again on the same stack
 const PHONE = env.SMOKE_USER_PHONE || '+380501234567';
 const GENERIC_SECRET_REF = 'smokegen';
 const VIEWPORT = { width: 1280, height: 860 };
 const MOBILE = { width: 390, height: 844 };
+const MAX_REAUTH = 1;                             // sign-in-again rounds per redemption before giving up
+
+/**
+ * Node's require() does not search the global npm prefix (only NODE_PATH and ~/.node_modules), so a global
+ * `npm install -g playwright` alone is not enough: fall back to `npm root -g` explicitly.
+ */
+function loadPlaywright() {
+  try {
+    return require('playwright');
+  } catch (err) {
+    if (err.code !== 'MODULE_NOT_FOUND') throw err;
+  }
+  let globalRoot = '';
+  try {
+    globalRoot = execFileSync('npm', ['root', '-g'], { encoding: 'utf8' }).trim();
+    return require(path.join(globalRoot, 'playwright'));
+  } catch (err) {
+    console.error(`playwright not found (NODE_PATH, local node_modules${globalRoot ? ', ' + globalRoot : ''}).\n`
+      + 'Install it once: npm install -g playwright && npx playwright install chromium\n'
+      + 'or point NODE_PATH at the folder that contains it: NODE_PATH="$(npm root -g)" node scripts/smoke/smoke.cjs');
+    process.exit(2);
+  }
+}
 
 fs.mkdirSync(OUT, { recursive: true });
 const LOG = path.join(OUT, 'smoke.log');
@@ -488,7 +512,7 @@ async function main() {
     });
 
     // ---------------------------------------------------------------- redeem, idempotent retry, cancel, approve
-    const redeemInUi = async (shotName) => {
+    const redeemInUi = async (shotName, reauths = 0) => {
       await goto(user, '/redeem');
       let captured = null;
       const onReq = (req) => {
@@ -497,22 +521,30 @@ async function main() {
         }
       };
       user.page.on('request', onReq);
-      const card = cardOf(user.page, ctx.optionTitle, /^redeem$/i);
-      await card.waitFor({ timeout: 15000 });
-      await card.getByRole('button', { name: /^redeem$/i }).click();
-      const d = dialog(user.page);
-      await d.getByRole('button', { name: /confirm|redeem/i }).last().click();
-      await settle(user.page);
-      if (await user.page.getByText(/sign in again/i).count()) {
-        log('re-auth requested (auth_time older than 5 minutes): signing in again');
-        await user.page.getByRole('button', { name: /sign in again/i }).first().click();
-        await keycloakLogin(user.page, 'USER');
+      try {
+        const card = cardOf(user.page, ctx.optionTitle, /^redeem$/i);
+        await card.waitFor({ timeout: 15000 });
+        await card.getByRole('button', { name: /^redeem$/i }).click();
+        const d = dialog(user.page);
+        await d.getByRole('button', { name: /confirm|redeem/i }).last().click();
         await settle(user.page);
-        return redeemInUi(shotName);
+        if (await user.page.getByText(/sign in again/i).count()) {
+          if (reauths >= MAX_REAUTH) {
+            throw new Error(`re-auth still requested after ${reauths} sign-in(s)`);
+          }
+          log('re-auth requested (auth_time older than 5 minutes): signing in again');
+          await user.page.getByRole('button', { name: /sign in again/i }).first().click();
+          await keycloakLogin(user.page, 'USER');
+          await settle(user.page);
+        } else {
+          await shot(user.page, shotName);
+          return captured;
+        }
+      } finally {
+        // Also on an exception and before a retry, so no stale listener keeps capturing later requests
+        user.page.off('request', onReq);
       }
-      await shot(user.page, shotName);
-      user.page.off('request', onReq);
-      return captured;
+      return redeemInUi(shotName, reauths + 1);
     };
 
     await step('redeem with an idempotency key, then retry with the same key', async () => {

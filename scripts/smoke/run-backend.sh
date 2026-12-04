@@ -3,13 +3,13 @@
 # Reads the git-ignored .env of the repository and replaces the docker-internal host names with localhost.
 # Swagger stays at its default (off) unless SWAGGER_ENABLED is set in the calling shell.
 #
-#   scripts/smoke/run-backend.sh            # builds the jar if missing, then runs it in the foreground
-#   JAR=/path/to/app.jar scripts/smoke/run-backend.sh
+#   scripts/smoke/run-backend.sh            # (re)builds the jar from the current sources, then runs it in the foreground
+#   JAR=/path/to/app.jar scripts/smoke/run-backend.sh   # runs exactly that jar, no build
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 ENV_FILE="${ENV_FILE:-$ROOT/.env}"
-[ -f "$ENV_FILE" ] || { echo "missing $ENV_FILE (copy .env.example, see scripts/smoke/README.md)" >&2; exit 1; }
+[ -f "$ENV_FILE" ] || { echo "missing $ENV_FILE (run scripts/smoke/init-local-env.sh, see scripts/smoke/README.md)" >&2; exit 1; }
 
 SWAGGER_FROM_CALLER="${SWAGGER_ENABLED-}"
 set -a
@@ -29,11 +29,10 @@ export KEYCLOAK_AUTH_SERVER_URL="http://localhost:8080"
 
 JAR="${JAR:-}"
 if [ -z "$JAR" ]; then
-  JAR="$(ls "$ROOT"/build/libs/*-SNAPSHOT.jar 2>/dev/null | grep -v plain | head -1 || true)"
-  if [ -z "$JAR" ]; then
-    (cd "$ROOT" && ./gradlew bootJar --no-daemon -q)
-    JAR="$(ls "$ROOT"/build/libs/*-SNAPSHOT.jar | grep -v plain | head -1)"
-  fi
+  # Always build: bootJar is incremental (seconds when nothing changed), and a jar left over from an older checkout
+  # would otherwise be started silently and test old code
+  (cd "$ROOT" && ./gradlew bootJar --no-daemon -q)
+  JAR="$(ls -t "$ROOT"/build/libs/*-SNAPSHOT.jar | grep -v plain | head -1)"
 fi
 echo "backend: $JAR (profile $SPRING_PROFILES_ACTIVE, public base URL ${APP_PUBLIC_API_BASE_URL:-unset})" >&2
 exec java -jar "$JAR"

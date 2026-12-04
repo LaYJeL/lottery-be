@@ -13,18 +13,21 @@ environment.
 
 | File | What it does |
 |---|---|
-| `init-local-env.sh` | Creates the git-ignored `.env` (from `.env.example`) and `keycloak/import/lottery-users-0.json` with generated local-only passwords and secrets. Never overwrites existing files. |
-| `kc-client-secret.sh` | Reads the `lottery-backend` client secret that Keycloak generated on import and writes it to `KEYCLOAK_CREDENTIALS_SECRET` in `.env`. |
-| `run-backend.sh` | Runs the backend jar on the host with the `local` profile against the compose database and Keycloak (Swagger stays off). |
+| `init-local-env.sh` | Creates the git-ignored `.env` (from `.env.example`) and `keycloak/import/lottery-users-0.json` with generated local-only passwords and secrets. Never changes an existing value or users file: a `.env` you already have (for example copied from `.env.example`) only gets the missing smoke-test keys appended, with a warning for values the run needs (BitLabs enabled, placeholder passwords). Exits with an error if either file is not git-ignored. |
+| `kc-client-secret.sh` | Reads the `lottery-backend` client secret that Keycloak generated on import and writes it to `KEYCLOAK_CREDENTIALS_SECRET` in `.env`. The admin password, token and secret never appear on a command line. |
+| `run-backend.sh` | Builds the backend jar from the current sources (incremental) and runs it on the host with the `local` profile against the compose database and Keycloak (Swagger stays off). `JAR=/path/to/app.jar` runs that jar without building. |
 | `bitlabs-postback.cjs` | Sends one BitLabs callback signed the way BitLabs signs it (HMAC-SHA1 over the full public URL, spec 7.3). Also usable on its own. |
-| `smoke.cjs` | The Playwright scenario. Uses the globally installed `playwright` package; no new dependency. |
+| `smoke.cjs` | The Playwright scenario. Uses the globally installed `playwright` package (found through `NODE_PATH` or `npm root -g`); no new dependency. |
 
 Nothing in this folder contains a secret. All generated values live in the two git-ignored files above.
 
 ## Prerequisites
 
-* Docker with the compose plugin, Java 21, Node.js 20+.
-* The `playwright` npm package with Chromium, installed globally (`require('playwright')` must work).
+* Docker with the compose plugin, Java 21, Node.js 20+, `git`.
+* `python3`, `openssl` and `curl` (used by `init-local-env.sh` and `kc-client-secret.sh`).
+* The `playwright` npm package with Chromium, installed globally: `npm install -g playwright && npx playwright install
+  chromium`. Node's `require()` does not look in the global npm folder by itself, so `smoke.cjs` falls back to
+  `npm root -g`; if your installation lives elsewhere, run the scenario with `NODE_PATH=/path/to/node_modules`.
 * Both repositories checked out next to each other: `lottery-be` and `lottery-fe`.
 * Free ports: 5434 (app DB), 8080 (Keycloak), 8088 (backend), 5173 (frontend), 1025/8025 (MailHog).
 
@@ -41,6 +44,11 @@ All commands start in the `lottery-be` directory unless stated otherwise.
    It creates three Keycloak users: `admin@example.com` and `admin2@example.com` (role `ADMIN`) and
    `smoke-user@example.com` (normal user). Their passwords are in `.env` (`SMOKE_*_PASSWORD`). The realm stores the
    e-mail address as the username, so you always sign in with the e-mail address.
+
+   If you already have a `.env` (for example copied from `.env.example` as in the main README), the script keeps all
+   its values and only appends the missing smoke-test keys. It warns about values the scenario needs that it does not
+   change: set `BITLABS_ENABLED=true`, a `BITLABS_APP_SECRET` and real local passwords yourself, or move the old `.env`
+   away and run the script again for a fully generated one.
 
    If `quay.io` cannot be reached from your machine, add the identical image from Docker Hub to `.env`:
 
@@ -66,7 +74,8 @@ All commands start in the `lottery-be` directory unless stated otherwise.
    scripts/smoke/kc-client-secret.sh
    ```
 
-4. **Start the backend** (builds the jar if `build/libs` has none). Leave it running in its own terminal:
+4. **Start the backend** (always rebuilds the jar first, so it never starts a stale one). Leave it running in its own
+   terminal:
 
    ```bash
    scripts/smoke/run-backend.sh
@@ -91,11 +100,13 @@ All commands start in the `lottery-be` directory unless stated otherwise.
 6. **Run the scenario** in a third terminal, back in `lottery-be`:
 
    ```bash
-   SMOKE_OUT=/tmp/smoke node scripts/smoke/smoke.cjs
+   node scripts/smoke/smoke.cjs                       # output in <os temp dir>/lottery-smoke, e.g. /tmp/lottery-smoke
+   SMOKE_OUT=/tmp/smoke node scripts/smoke/smoke.cjs  # or choose the output folder
    ```
 
    It prints one `PASS` or `FAIL` line per check, writes the same lines to `$SMOKE_OUT/smoke.log`, and saves full-page
-   screenshots (`$SMOKE_OUT/NN-name.png`, device scale factor 1). The exit code is 0 only when every check passed. A
+   screenshots (`$SMOKE_OUT/NN-name.png`, device scale factor 1). `SMOKE_OUT` defaults to `lottery-smoke` in the
+   operating system's temp folder (`os.tmpdir()`). The exit code is 0 only when every check passed. A
    run takes about two minutes. It can run again on the same stack: offers, reward options and transaction ids get a
    new suffix on every run, and the balance checks compare against the balance at the start of the run.
 
