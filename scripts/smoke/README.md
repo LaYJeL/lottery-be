@@ -145,7 +145,8 @@ rejected with 403 and logged as `valid signature from non-allowlisted IP`.
 * Reversal: a BitLabs `RECONCILIATION` callback reverses the second credit, the points are clawed back once, and the
   admin conversions list shows it.
 * i18n: the language switcher turns the navbar Ukrainian and back.
-* Mobile (390 × 844): dashboard, offers, points, redeem and offerwall render without horizontal scrolling.
+* Mobile (390 × 844): dashboard, offers, points, redeem and offerwall render without horizontal scrolling; the page
+  background covers the whole (long) dashboard instead of repeating with a seam.
 * No API call made by the browser answered 5xx.
 
 External pages are stubbed inside the browser (`web.bitlabs.ai`, `tracker.example.com`), so nothing leaves the

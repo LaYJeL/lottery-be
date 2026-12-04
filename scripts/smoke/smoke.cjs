@@ -166,6 +166,11 @@ async function noHorizontalScroll(page) {
   return page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1);
 }
 
+/** The body background is sized to the root element: a root shorter than the page tiles it with a visible seam. */
+async function backgroundCoversPage(page) {
+  return page.evaluate(() => document.documentElement.getBoundingClientRect().height + 1 >= document.documentElement.scrollHeight);
+}
+
 function dialog(page) {
   return page.getByRole('dialog');
 }
@@ -625,6 +630,9 @@ async function main() {
         await settle(mobile.page);
         await shot(mobile.page, name);
         check(`mobile ${route} has no horizontal scroll`, await noHorizontalScroll(mobile.page));
+        if (route === '/') {
+          check('mobile dashboard background covers the whole page (no tiled seam)', await backgroundCoversPage(mobile.page));
+        }
       }
       await mobile.context.close();
     });
