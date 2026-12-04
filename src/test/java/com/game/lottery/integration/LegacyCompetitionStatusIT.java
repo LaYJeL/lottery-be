@@ -29,7 +29,7 @@ class LegacyCompetitionStatusIT extends IntegrationTestBase {
     private JdbcTemplate jdbcTemplate;
 
     @Test
-    void migrations_shouldLeaveOnlyStatusesKnownToTheEnum() {
+    void migrations_shouldLeaveOnlyStatusesKnownToTheEnum_whenLegacySeedsStoredCompleted() {
         List<String> stored = jdbcTemplate.queryForList(
                 "SELECT DISTINCT status FROM lottery.competitions", String.class);
 
@@ -38,7 +38,7 @@ class LegacyCompetitionStatusIT extends IntegrationTestBase {
     }
 
     @Test
-    void adminCompetitionList_shouldShowSeededPastCompetitionAsEnded() throws Exception {
+    void adminCompetitionList_shouldShowSeededPastCompetitionAsEnded_whenItWasSeededAsCompleted() throws Exception {
         mockMvc.perform(get("/api/v1/admin/competitions").with(adminJwt(UUID.randomUUID())))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$[?(@.title == '" + SEEDED_PAST_COMPETITION + "')].status", contains("ENDED")));
