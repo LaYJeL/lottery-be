@@ -8,54 +8,111 @@ import com.game.lottery.model.UserProfile;
 import com.game.lottery.persistence.LockTimeouts;
 import com.game.lottery.repository.UserProfileRepository;
 import com.game.lottery.repository.UserRepository;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import com.game.lottery.config.CacheConfig;
 import com.game.lottery.config.PhoneVerificationProperties;
 import com.game.lottery.dto.UserUpdateRequest;
 import com.game.lottery.exception.InvalidRequestException;
 import com.game.lottery.exception.UserNotFoundException;
+import com.game.lottery.persistence.PgErrors;
 import com.game.lottery.security.ReauthGuard;
 import com.game.lottery.util.PhoneNumbers;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.cache.annotation.Cacheable;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionOperations;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.Objects;
+import java.util.Optional;
 import java.util.UUID;
 
 import static com.game.lottery.enums.VerificationLevel.*;
 
 @Slf4j
 @Service
-@RequiredArgsConstructor
 public class UserProvisioningService {
 
     private final UserRepository userRepository;
-    private final org.springframework.context.ApplicationEventPublisher eventPublisher;
+    private final ApplicationEventPublisher eventPublisher;
     private final PhoneVerificationProperties phoneVerificationProperties;
     private final ReauthGuard reauthGuard;
     private final UserProfileRepository userProfileRepository;
     private final LockTimeouts lockTimeouts;
+    /** Own transaction for find-or-create, so a lost insert race can be retried after the rollback. */
+    private final TransactionOperations provisioningTransaction;
 
-    @Transactional
+    @Autowired
+    public UserProvisioningService(UserRepository userRepository, ApplicationEventPublisher eventPublisher,
+            PhoneVerificationProperties phoneVerificationProperties, ReauthGuard reauthGuard,
+            UserProfileRepository userProfileRepository, LockTimeouts lockTimeouts,
+            PlatformTransactionManager transactionManager) {
+        this(userRepository, eventPublisher, phoneVerificationProperties, reauthGuard, userProfileRepository,
+                lockTimeouts, requiresNew(transactionManager));
+    }
+
+    UserProvisioningService(UserRepository userRepository, ApplicationEventPublisher eventPublisher,
+            PhoneVerificationProperties phoneVerificationProperties, ReauthGuard reauthGuard,
+            UserProfileRepository userProfileRepository, LockTimeouts lockTimeouts,
+            TransactionOperations provisioningTransaction) {
+        this.userRepository = userRepository;
+        this.eventPublisher = eventPublisher;
+        this.phoneVerificationProperties = phoneVerificationProperties;
+        this.reauthGuard = reauthGuard;
+        this.userProfileRepository = userProfileRepository;
+        this.lockTimeouts = lockTimeouts;
+        this.provisioningTransaction = provisioningTransaction;
+    }
+
+    private static TransactionTemplate requiresNew(PlatformTransactionManager transactionManager) {
+        TransactionTemplate template = new TransactionTemplate(transactionManager);
+        template.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        return template;
+    }
+
+    /**
+     * Returns the internal id of the token's user, creating the user on first sight (id = Keycloak {@code sub}).
+     * <p>
+     * A browser sends several API calls at once right after the first login, and each one provisions the user. The
+     * lookup and insert therefore run in their own transaction: when a concurrent request commits the same user first,
+     * our insert fails with a unique violation at commit, that transaction is rolled back, and the user committed by
+     * the other request is read in a new transaction (before, the duplicate key surfaced as HTTP 500).
+     */
     @Cacheable(value = CacheConfig.USERS_BY_SUB_CACHE, key = "#jwt.subject")
     public UUID ensureUserExists(Jwt jwt) {
         String sub = jwt.getSubject();
 
-        UUID userId = userRepository.findByKeycloakSub(sub)
-                .map(u -> {
-                    log.info("User {} found in database", u.getId());
-                    syncUserData(u, jwt);
-                    return u.getId();
-                })
-                .orElseGet(() -> createUserSafe(jwt, sub));
+        UUID userId;
+        try {
+            userId = provisioningTransaction.execute(status -> findAndSync(jwt, sub)
+                    .orElseGet(() -> createUser(jwt, sub)));
+        } catch (DataIntegrityViolationException e) {
+            if (!PgErrors.UNIQUE_VIOLATION.equals(PgErrors.sqlState(e).orElse(null))) {
+                throw e;
+            }
+            log.info("User {} was provisioned by a concurrent request; using the existing row", sub);
+            userId = provisioningTransaction.execute(status -> findAndSync(jwt, sub)
+                    .orElseThrow(() -> new IllegalStateException("User creation failed", e)));
+        }
 
         eventPublisher.publishEvent(new com.game.lottery.event.TaskActionEvent(this, userId,
                 com.game.lottery.enums.TaskActionType.LOGIN, 1));
         return userId;
+    }
+
+    private Optional<UUID> findAndSync(Jwt jwt, String sub) {
+        return userRepository.findByKeycloakSub(sub)
+                .map(u -> {
+                    log.info("User {} found in database", u.getId());
+                    syncUserData(u, jwt);
+                    return u.getId();
+                });
     }
 
     private void syncUserData(User user, Jwt jwt) {
@@ -92,17 +149,6 @@ public class UserProvisioningService {
         if (changed) {
             userRepository.save(user);
             log.info("Synced user data from Keycloak token for user {}", user.getId());
-        }
-    }
-
-    private UUID createUserSafe(Jwt jwt, String sub) {
-        try {
-            return createUser(jwt, sub);
-        } catch (DataIntegrityViolationException e) {
-            log.warn("Race condition for user {}. Fetching existing ID.", sub);
-            return userRepository.findByKeycloakSub(sub)
-                    .map(User::getId)
-                    .orElseThrow(() -> new IllegalStateException("User creation failed", e));
         }
     }
 

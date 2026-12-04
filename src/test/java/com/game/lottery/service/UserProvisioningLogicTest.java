@@ -48,7 +48,7 @@ public class UserProvisioningLogicTest {
         System.out.println("DEBUG: userRepository is " + userRepository);
         userProvisioningService = new UserProvisioningService(userRepository, applicationEventPublisher,
                 new com.game.lottery.config.PhoneVerificationProperties(), reauthGuard, userProfileRepository,
-                lockTimeouts);
+                lockTimeouts, org.springframework.transaction.support.TransactionOperations.withoutTransaction());
         System.out.println("DEBUG: userProvisioningService created: " + userProvisioningService);
     }
 
