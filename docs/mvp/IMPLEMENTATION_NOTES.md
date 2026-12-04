@@ -590,3 +590,29 @@ behind `app.features.legacy.*` (all `false` by default, still covered by `Legacy
   worktree with `SPRING_DATASOURCE_URL` pointed at a closed port, so that any test still using the
   `application.yml` datasource would fail instead of writing to a local database): 784 tests, 0 failures (782 + the 2
   new `LegacyCompetitionStatusIT` tests). The spec 2.14 baseline of 7 failures is gone.
+
+## Joint smoke test (2026-12-04)
+
+* 2026-12-04 — Spec 13 FE item 5 was run for real in a cloud container: docker compose (PostgreSQL, Keycloak 26.4.7
+  importing the realm template, Keycloak DB), the backend on the `local` profile, the frontend on the Vite dev server,
+  and Playwright driving a real Chromium. Final run: **81/81 checks passed**. Verified: actuator and API health,
+  Swagger and OpenAPI docs off by default (404), login through the real Keycloak page, access token `aud` contains
+  `lottery-backend` and carries `auth_time`, dashboard, admin pages forbidden for a normal user (UI and 403 JSON),
+  legacy money UI hidden, admin creates a network, an offer and a redemption option in the admin UI, offers list and a
+  click (click row and redirect URL), offerwall iframe URL with the pseudonymous uid, BitLabs postbacks signed with
+  HMAC-SHA1 over the full public URL (credit, duplicate credited once, PENDING on the points page), hold expiry and
+  release to AVAILABLE, admin phone override, redemption with an idempotency key and a same-key retry, cancel, a second
+  redemption approved by a different admin, the voucher shown to the user, a RECONCILIATION reversal (clawback from
+  available, no debt) and its duplicate (no-op), admin conversions and postbacks lists, the en/ua language switch, and
+  no horizontal scroll and no background seam at a 390 px mobile width. No API 5xx was seen during the UI run.
+* Bugs found and fixed (each with a test): concurrent first requests after login could fail with a duplicate key on
+  `users_pkey` (HTTP 500 on the first dashboard load), now a race-safe find-or-create; every anonymous request to a
+  protected URL created an HTTP session (JSESSIONID on the 401), now the filter chain is stateless; the example local
+  admin could never sign in because the realm uses the e-mail as the username; docker-compose now takes
+  `KEYCLOAK_IMAGE` so the identical Docker Hub image works where quay.io is unreachable. Frontend: unlayered global CSS
+  overrode Tailwind utilities (white text on the white "Browse offers" button), breakpoint-only grids overflowed on
+  phones, and the page background had a seam on long pages.
+* The repeatable kit is `scripts/smoke/` (runbook, postback signer, local env and client-secret helpers, Playwright
+  scenario). It writes generated local-only secrets to the git-ignored `.env` and users file. Still not covered: the
+  real BitLabs dashboard callback tester through a public HTTPS tunnel (see the runbook's last section), which needs
+  the owner's BitLabs account.
