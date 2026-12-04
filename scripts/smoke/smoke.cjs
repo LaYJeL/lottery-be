@@ -170,9 +170,13 @@ function dialog(page) {
   return page.getByRole('dialog');
 }
 
-/** Innermost element that contains the given text and a button (an offer or reward card). */
-function cardOf(page, text) {
-  return page.locator(':is(article, li, section, div):has(button)').filter({ hasText: text }).last();
+/**
+ * Innermost element that contains the given text and the given button (an offer or reward card). Requiring the
+ * card's own button keeps "My redemptions" rows (same title, other buttons such as Copy) from matching on a re-run.
+ */
+function cardOf(page, text, button) {
+  return page.locator(':is(article, li, section, div)')
+    .filter({ hasText: text, has: page.getByRole('button', { name: button }) }).last();
 }
 
 async function main() {
@@ -195,6 +199,8 @@ async function main() {
         `swagger-ui ${ui.status}, api-docs ${docs.status}`);
       const anon = await api(null, 'GET', '/api/v1/points/balance');
       check('anonymous API call is 401 with ErrorResponse JSON', anon.status === 401 && anon.json?.error === 'UNAUTHORIZED', anon.text.slice(0, 120));
+      check('the 401 opens no server session (no Set-Cookie)', !anon.headers.get('set-cookie'),
+        anon.headers.get('set-cookie') ? 'Set-Cookie present' : '');
     });
 
     // ---------------------------------------------------------------- normal user: login, token, dashboard
@@ -369,7 +375,7 @@ async function main() {
     await step('user: offers list and click', async () => {
       await goto(user, '/offers');
       await shot(user.page, '09-offers');
-      const card = cardOf(user.page, ctx.offerTitle);
+      const card = cardOf(user.page, ctx.offerTitle, /start/i);
       check('offer is listed for the user', await card.count() > 0);
       const popupPromise = user.context.waitForEvent('page', { timeout: 15000 });
       await card.getByRole('button', { name: /start/i }).click();
@@ -486,7 +492,7 @@ async function main() {
         }
       };
       user.page.on('request', onReq);
-      const card = cardOf(user.page, ctx.optionTitle);
+      const card = cardOf(user.page, ctx.optionTitle, /^redeem$/i);
       await card.waitFor({ timeout: 15000 });
       await card.getByRole('button', { name: /^redeem$/i }).click();
       const d = dialog(user.page);

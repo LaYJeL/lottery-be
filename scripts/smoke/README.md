@@ -123,7 +123,7 @@ rejected with 403 and logged as `valid signature from non-allowlisted IP`.
 ## What the scenario checks
 
 * `/actuator/health` and `/api/v1/health` are up; Swagger UI and `/v3/api-docs` answer 404 (off by default); an
-  anonymous API call is 401 with the JSON error body.
+  anonymous API call is 401 with the JSON error body and sets no session cookie.
 * Normal user: login through the real Keycloak page; the access token has `aud` `lottery-backend`, `auth_time` and
   `azp` `lottery-frontend`; the dashboard loads without errors on the very first login; the CTA text is visible; the
   phone number can be set in the profile.
