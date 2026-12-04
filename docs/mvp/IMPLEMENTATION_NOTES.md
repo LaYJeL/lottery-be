@@ -616,3 +616,108 @@ behind `app.features.legacy.*` (all `false` by default, still covered by `Legacy
   scenario). It writes generated local-only secrets to the git-ignored `.env` and users file. Still not covered: the
   real BitLabs dashboard callback tester through a public HTTPS tunnel (see the runbook's last section), which needs
   the owner's BitLabs account.
+
+## Review fixes for the smoke-test branch (2026-12-04)
+
+A code review of `claude/project-thread-dijchy` (both repositories) reported 15 findings. Each one was checked against
+the code first. 13 were confirmed and fixed (bugs with a failing test first), 1 was partly confirmed and fixed, and 1
+was deferred. No draw, winner or random logic was touched, and no Liquibase changeset was needed.
+
+* 2026-12-04 — Finding 1 (pre-existing, fixed): on every `users_by_sub` cache miss (10 min) `syncUserData` copied
+  `given_name`, `family_name`, `email` and `email_verified` from the token over the stored values. The access token
+  keeps the claims of the login, and a profile edit in the app never changes the names in Keycloak, so
+  `PUT /api/v1/users/me` (names) and `updateEmailLocal` (new address, unverified) were silently undone. The sync now
+  only fills profile values that are blank locally, and applies the token's `email_verified` only when the token's
+  `email` is the stored address (case-insensitive). A Keycloak confirmation of the new address still arrives, because
+  the next token carries that address as verified. When it fills a value it also updates the onboarding presence flags
+  (`syncFromProfile`). No schema change: the alternative "sync when the claim changed since the last sync" would need
+  the last synced claims stored. Trade-off: a name or e-mail changed directly in the Keycloak account console no longer
+  reaches a profile that already has a value (the app's profile is authoritative once it is filled). Tests:
+  `UserProvisioningTokenSyncIT` (PUT profile, local e-mail change, cache evicted, `GET /users/me` with the old token
+  keeps all three values and `emailVerified = false`; it failed with `firstName` back to "Kc" before), and 4 new cases
+  in `UserProvisioningLogicTest`.
+* 2026-12-04 — Finding 2 (pre-existing, deferred): confirmed that `GamificationEventListener.handleTaskAction` is the
+  only `@Async` in `src/main` and nothing has `@EnableAsync`, so it runs synchronously, in the provisioning filter on
+  a cache miss. Enabling async is not clearly safe. `WalletService.spendForCompetition` and
+  `BankSimulationService.processPendingTransactions` publish `TaskActionEvent` inside their transactions, and today
+  `processAction` joins those transactions. With `@EnableAsync` it would run on another thread before the publisher
+  commits, so progress would count for an entry or deposit that rolls back. Every future `@Async` would also start
+  running on Spring's default executor. The proper change is
+  `@TransactionalEventListener(phase = AFTER_COMMIT, fallbackExecution = true)` plus `@Async` on a bounded, named
+  executor, with tests that wait for the asynchronous progress update. That is a design change in the frozen legacy
+  gamification module, so it is left for a separate decision. A comment on the listener points here. The cost today
+  is small: with no active LOGIN task (all seeded LOGIN tasks are inactive) `processAction` returns after one query.
+* 2026-12-04 — Finding 3 (partly confirmed, fixed): concurrent first requests now all succeed, and each publishes
+  `TaskActionEvent(LOGIN)`. When an active LOGIN task exists (none is seeded active, but an admin can create one),
+  all but one of them hit `uk_user_task_progress`, and the listener logged ERROR with a stack trace. LOGIN is meant to
+  fire on every cache miss for existing users too (it is the daily login signal, also published by `GET /users/me`,
+  and `processAction` counts it at most once per day). So "publish only from the request that created the user" would
+  stop counting daily logins. Instead, the listener treats that unique violation as a lost race: DEBUG for LOGIN (the
+  winning event counted the login), WARN without a stack trace for other action types (that event was not counted).
+  Any other error is still logged as ERROR with the stack trace. Test: `GamificationEventListenerTest` (3 cases; the 2
+  race cases failed before).
+* 2026-12-04 — Finding 4 (confirmed, fixed): the retry path threw `IllegalStateException("User creation failed")` and
+  logged "provisioned by a concurrent request" before knowing whether the retry found anyone. A real conflict was
+  reproduced: a row with id = sub but another `keycloak_sub` makes the insert fail on `users_pkey`, and the retry still
+  finds no user. The "concurrent request" line is now logged only after the retry found the user, and it names the
+  violated constraint. Otherwise an ERROR names the constraint and `InternalInvariantException` is thrown (500
+  `INTERNAL_ERROR`). Because provisioning runs in a filter, outside handler invocation, `GlobalExceptionHandler` never
+  saw exceptions from there. `UserProvisioningFilter` now hands an `ApiException` from `ensureUserExists` to MVC's
+  `handlerExceptionResolver`, so the client gets the usual `ErrorResponse` JSON instead of the container's error
+  page. Tests: `UserProvisioningRaceIT.ensureUserExists_shouldAnswer500ErrorResponse_whenRowWithTheSameIdBelongsToAnotherSubject`
+  (the `IllegalStateException` escaped the filter before) and 2 cases in `UserProvisioningLogicTest` (lost race: INFO
+  with the constraint; conflict: domain exception, ERROR with the constraint, no LOGIN event).
+* 2026-12-04 — Finding 5 (confirmed, fixed): `require('playwright')` does not search the global npm folder. It only
+  worked in the smoke container because `NODE_PATH` was set there; without it, it failed with `MODULE_NOT_FOUND`
+  (reproduced). `smoke.cjs` now falls back to `npm root -g` and otherwise exits 2 with install and `NODE_PATH`
+  instructions; the README says the same. Checked without `NODE_PATH` (loads through the fallback) and with an empty
+  npm prefix (clear message, exit 2).
+* 2026-12-04 — Finding 6 (confirmed, fixed): with an existing `.env` (the main README says to copy `.env.example`),
+  `init-local-env.sh` left it unchanged, and the users generator then died with `KeyError: SMOKE_ADMIN_USERNAME`. The
+  script now appends the smoke-test keys that are missing (generated values) and never changes existing values. It
+  warns about values the run needs (`BITLABS_ENABLED`, `BITLABS_APP_SECRET`, `.env.example` placeholder passwords),
+  and warns when newly appended smoke passwords cannot match an existing users file. Checked in throw-away git repos:
+  fresh run, re-run, `.env` copied from `.env.example`, existing users file.
+* 2026-12-04 — Finding 7 (confirmed, fixed): `awaitBackendWaitingOnLock` returned as soon as any backend waited on any
+  lock, so the commit could come before our insert reached the uncommitted row, and the test could pass without the
+  retry path. It now waits until `pg_blocking_pids` of some backend contains the pid of the test's own uncommitted
+  connection. `GamificationClaimConcurrencyIT` has the same loose helper; it predates this branch and was left as is.
+* 2026-12-04 — Finding 8 (confirmed, fixed): the last line `git check-ignore … && git check-ignore … && echo` made the
+  script exit 1 without any message when a file was not ignored. It now names the files that are not ignored (or the
+  missing git checkout), says that they hold secrets, and exits 1. Checked with the users file removed from
+  `.gitignore`.
+* 2026-12-04 — Finding 9 (confirmed, fixed): the default `SMOKE_OUT` was the agent sandbox path `/tmp/claude-0/smoke`.
+  It is now `path.join(os.tmpdir(), 'lottery-smoke')`, documented in the script header and the README.
+* 2026-12-04 — Finding 10 (confirmed, fixed): `run-backend.sh` started any existing `build/libs/*-SNAPSHOT.jar`. A dry
+  invocation picked up a jar from earlier in the day that did not contain the current sources. Without `JAR=…` it now
+  always runs `./gradlew bootJar` (incremental) and starts the newest jar. The missing-`.env` message points to
+  `init-local-env.sh`.
+* 2026-12-04 — Finding 11 (confirmed, fixed): on the "sign in again" path, `redeemInUi` recursed without removing its
+  `request` listener, and it did so for every re-auth with no limit (an exception also left the listener attached). The
+  listener is now removed in `finally`, and the re-auth retry is capped (`MAX_REAUTH = 1`, then the step fails with a
+  clear error). Checked with a stub page: one re-auth then success, endless re-auth (rejected after 1), 0 listeners
+  left in both cases.
+* 2026-12-04 — Finding 12 (confirmed, fixed): the two `LegacyCompetitionStatusIT` methods are now
+  `migrations_shouldLeaveOnlyStatusesKnownToTheEnum_whenLegacySeedsStoredCompleted` and
+  `adminCompetitionList_shouldShowSeededPastCompetitionAsEnded_whenItWasSeededAsCompleted` (AGENTS.md 3.9).
+* 2026-12-04 — Finding 13 (confirmed, fixed): the README prerequisites now list `python3`, `openssl`, `curl` and `git`.
+  Both helper scripts also check for their tools up front.
+* 2026-12-04 — Finding 14 (confirmed, fixed, `lottery-fe`): the responsive-grid guard read only `*.tsx`, and its string
+  pattern stopped at a newline. It now reads `.ts` and `.tsx` (tests and `.d.ts` excluded), lets template literals span
+  lines (quoted strings still end at the line), and reports offenders with their real `src/` path (the glob keys of
+  files in `src/styles` are `../x.ts`, which the old `replace('../../', 'src/')` printed wrongly). Two new self-checks
+  failed before. A temporary multi-line offender in `src/styles/classes.ts` made the guard fail as expected. No
+  existing source was an offender.
+* 2026-12-04 — Finding 15 (confirmed, fixed): `kc-client-secret.sh` passed the Keycloak admin password and the bearer
+  token as curl arguments, and the client secret as a Python argument, so all three were visible in `ps`. Now the
+  password goes to curl on stdin (`--data-urlencode password@-`), the `Authorization` header on stdin (`-H @-`), and
+  the secret to Python through its environment. The same issue existed in `init-local-env.sh`, which passed generated
+  passwords to `sed` as arguments. That script now builds `.env` line by line with shell builtins. Checked against a
+  fake Keycloak on localhost: a password with `& = + "` and a space arrived exactly, and the secret was written to the
+  env file.
+* 2026-12-04 — Status after the review fixes: full backend suite (`./gradlew test --console=plain`): 799 tests in 90
+  classes, 0 failures (11 new: 6 in `UserProvisioningLogicTest`, 3 in `GamificationEventListenerTest`, 1 in
+  `UserProvisioningTokenSyncIT`, 1 in `UserProvisioningRaceIT`). Frontend: `npx vitest run` 171 tests passed (2 new
+  guard self-checks), `npx tsc -b`, `npx eslint .` and `npm run build` clean. All smoke scripts pass `bash -n` /
+  `node --check`. The full Playwright scenario was not re-run (no stack in this session); the changed parts were run
+  on their own as described above.
