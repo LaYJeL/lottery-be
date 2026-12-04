@@ -13,7 +13,7 @@ environment.
 
 | File | What it does |
 |---|---|
-| `init-local-env.sh` | Creates the git-ignored `.env` (from `.env.example`) and `keycloak/import/lottery-users-0.json` with generated local-only passwords and secrets. Never changes an existing value or users file: a `.env` you already have (for example copied from `.env.example`) only gets the missing smoke-test keys appended, with a warning for values the run needs (BitLabs enabled, placeholder passwords). Exits with an error if either file is not git-ignored. |
+| `init-local-env.sh` | Creates the git-ignored `.env` (from `.env.example`) and `keycloak/import/lottery-users-0.json` with generated local-only passwords and secrets. Never changes an existing value or users file: a `.env` you already have (for example copied from `.env.example`) only gets the missing smoke-test keys appended (and its mode set to 600), with a warning for values the run needs (BitLabs enabled, placeholder passwords). Exits with an error if either file is not git-ignored. |
 | `kc-client-secret.sh` | Reads the `lottery-backend` client secret that Keycloak generated on import and writes it to `KEYCLOAK_CREDENTIALS_SECRET` in `.env`. The admin password, token and secret never appear on a command line. |
 | `run-backend.sh` | Builds the backend jar from the current sources (incremental) and runs it on the host with the `local` profile against the compose database and Keycloak (Swagger stays off). `JAR=/path/to/app.jar` runs that jar without building. |
 | `bitlabs-postback.cjs` | Sends one BitLabs callback signed the way BitLabs signs it (HMAC-SHA1 over the full public URL, spec 7.3). Also usable on its own. |

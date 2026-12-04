@@ -721,3 +721,9 @@ was deferred. No draw, winner or random logic was touched, and no Liquibase chan
   guard self-checks), `npx tsc -b`, `npx eslint .` and `npm run build` clean. All smoke scripts pass `bash -n` /
   `node --check`. The full Playwright scenario was not re-run (no stack in this session); the changed parts were run
   on their own as described above.
+* 2026-12-04 — Re-review follow-up: a lost `uk_user_task_progress` insert is logged as benign (DEBUG for LOGIN, WARN
+  otherwise) only when no transaction is active. Inside a publisher's transaction (the legacy wallet and bank paths)
+  PostgreSQL has already aborted that transaction, so the publisher's whole operation rolls back at commit; that case
+  stays ERROR with the stack trace. Test: `GamificationEventListenerTest.handleTaskAction_shouldLogErrorWithStackTrace_
+  whenProgressRowRaceHappensInsidePublisherTransaction`. `init-local-env.sh` now also sets mode 600 on an existing `.env`
+  after appending generated secrets to it.

@@ -17,6 +17,7 @@ import org.postgresql.util.PSQLException;
 import org.postgresql.util.ServerErrorMessage;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.util.UUID;
 
@@ -84,6 +85,26 @@ class GamificationEventListenerTest {
             assertThat(e.getLevel()).isEqualTo(Level.WARN);
             assertThat(e.getFormattedMessage()).contains(userId.toString()).contains("DEPOSIT");
             assertThat(e.getThrowableProxy()).isNull();
+        });
+    }
+
+    @Test
+    void handleTaskAction_shouldLogErrorWithStackTrace_whenProgressRowRaceHappensInsidePublisherTransaction() {
+        UUID userId = UUID.randomUUID();
+        doThrow(uniqueViolation("uk_user_task_progress"))
+                .when(gamificationService).processAction(userId, TaskActionType.DEPOSIT, 1);
+
+        TransactionSynchronizationManager.setActualTransactionActive(true);
+        try {
+            listener.handleTaskAction(new TaskActionEvent(this, userId, TaskActionType.DEPOSIT, 1));
+        } finally {
+            TransactionSynchronizationManager.setActualTransactionActive(false);
+        }
+
+        assertThat(logs.list).anySatisfy(e -> {
+            assertThat(e.getLevel()).isEqualTo(Level.ERROR);
+            assertThat(e.getFormattedMessage()).contains(userId.toString()).contains("roll back");
+            assertThat(e.getThrowableProxy()).isNotNull();
         });
     }
 

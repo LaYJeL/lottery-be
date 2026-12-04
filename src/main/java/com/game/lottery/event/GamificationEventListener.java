@@ -9,6 +9,7 @@ import org.springframework.context.event.EventListener;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 @Component
 @RequiredArgsConstructor
@@ -33,6 +34,11 @@ public class GamificationEventListener {
         } catch (DataIntegrityViolationException e) {
             if (!PgErrors.isUniqueViolation(e, UK_USER_TASK_PROGRESS)) {
                 log.error("Error processing gamification event", e);
+            } else if (TransactionSynchronizationManager.isActualTransactionActive()) {
+                // processAction joined the publisher's transaction, which PostgreSQL has now aborted: the publisher's
+                // whole operation rolls back at commit, so this is not a benign lost race
+                log.error("Concurrent {} event of user {} created the task progress row first inside the publisher's "
+                        + "transaction; that transaction will roll back", event.getActionType(), event.getUserId(), e);
             } else if (event.getActionType() == TaskActionType.LOGIN) {
                 // The parallel first requests after a login each publish LOGIN; one of them created the progress row
                 // and counted the login (LOGIN counts at most once per day anyway)

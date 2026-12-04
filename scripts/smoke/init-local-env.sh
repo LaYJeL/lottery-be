@@ -47,7 +47,8 @@ if [ -e .env ]; then
       printf '\n# --- Local smoke test (scripts/smoke), appended by init-local-env.sh ---\n'
       for key in "${missing[@]}"; do printf '%s=%s\n' "$key" "$(smoke_value "$key")"; done
     } >> .env
-    echo ".env exists: appended the missing smoke-test keys ${missing[*]}"
+    chmod 600 .env
+    echo ".env exists: appended the missing smoke-test keys ${missing[*]} (and set its mode to 600)"
     if [ -e "$USERS" ] && printf '%s\n' "${missing[@]}" | grep -q '_PASSWORD$'; then
       echo "WARNING: $USERS already exists, so the smoke passwords just added to .env do not match it." >&2
       echo "         Delete $USERS, run this script again and re-import Keycloak (docker compose down -v)." >&2
