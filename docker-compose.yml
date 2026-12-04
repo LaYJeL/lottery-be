@@ -34,7 +34,8 @@ services:
       retries: 20
 
   keycloak:
-    image: quay.io/keycloak/keycloak:26.4.7
+    # Same image on Docker Hub: KEYCLOAK_IMAGE=keycloak/keycloak:26.4.7 (e.g. where quay.io is not reachable)
+    image: ${KEYCLOAK_IMAGE:-quay.io/keycloak/keycloak:26.4.7}
     container_name: lottery-keycloak
     restart: unless-stopped
     depends_on:

@@ -96,6 +96,16 @@ class RealmTemplateSecretsTest {
         }
     }
 
+    @Test
+    void usersExample_shouldUseEmailAsUsername_whenRealmStoresEmailAsUsername() throws IOException {
+        // registrationEmailAsUsername: Keycloak replaces an imported username with the e-mail address, so a
+        // "username": "admin" in the example would suggest a login name that does not work (found in the smoke test)
+        assertThat(realm.path("registrationEmailAsUsername").asBoolean()).isTrue();
+        for (JsonNode user : MAPPER.readTree(USERS_EXAMPLE.toFile()).path("users")) {
+            assertThat(user.path("username").asText()).isEqualTo(user.path("email").asText());
+        }
+    }
+
     private static JsonNode frontendClient() {
         return StreamSupport.stream(realm.path("clients").spliterator(), false)
                 .filter(client -> FRONTEND_CLIENT_ID.equals(client.path("clientId").asText()))
