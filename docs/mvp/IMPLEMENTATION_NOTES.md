@@ -727,3 +727,25 @@ was deferred. No draw, winner or random logic was touched, and no Liquibase chan
   stays ERROR with the stack trace. Test: `GamificationEventListenerTest.handleTaskAction_shouldLogErrorWithStackTrace_
   whenProgressRowRaceHappensInsidePublisherTransaction`. `init-local-env.sh` now also sets mode 600 on an existing `.env`
   after appending generated secrets to it.
+
+## Owner-requested review of the stage-1 launch PRs (2026-12-05)
+
+Review of `lottery-be` PR #2 and `lottery-fe` PR #2, plus a security pass over the stage-1 money paths (BitLabs
+postback verification, conversion apply, points ledger, redemption, JWT audience). No draw, winner, random, ledger or
+postback logic was changed, and no Liquibase changeset was needed.
+
+* 2026-12-05 — Fixed: `UserProvisioningFilter` handed only `ApiException` to `GlobalExceptionHandler`. Any other
+  provisioning failure (no database connection, a non-unique integrity violation, a lock failure) reached the
+  container and answered with its default `/error` body instead of `ErrorResponse` (spec 9.3). Every
+  `RuntimeException` now goes to the resolver, which renders it as 500 `INTERNAL_ERROR` without the message. Test:
+  `UserProvisioningFilterTest` (the infrastructure case failed before).
+* 2026-12-05 — Refuted with a test: the hypothesis that `createUser`'s `save()` (a `merge()`, because the id is
+  assigned) copies the empty new user over a row that a concurrent first request committed between our lookup and our
+  insert. `UserProvisioningRaceIT.ensureUserExists_shouldKeepTheCommittedUser_whenConcurrentFirstRequestCommitsBetween
+  LookupAndInsert` passes unchanged: the insert fails on `users_pkey`, the retry reads the committed row, and the
+  committed profile stays as it was. Provisioning creates no wallet (it is created on first wallet use).
+* 2026-12-05 — Left as review comments, not changed: the documented trade-off that Keycloak-side e-mail or name changes
+  do not reach a filled profile; the deferred gamification race inside publisher transactions (legacy paid/free
+  competitions only, both off by default); blank names from `PUT /users/me` refilled from the token.
+* 2026-12-05 — Status: full backend suite 803 tests, 0 failures (3 new). Frontend unchanged by the review:
+  `npx vitest run` 171 passed, `npx tsc -b`, `npx eslint .` and `npm run build` clean.
