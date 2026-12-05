@@ -1,26 +1,37 @@
 package com.game.lottery.integration;
 
+import com.game.lottery.config.PhoneVerificationProperties;
+import com.game.lottery.persistence.LockTimeouts;
+import com.game.lottery.repository.UserProfileRepository;
+import com.game.lottery.repository.UserRepository;
+import com.game.lottery.security.ReauthGuard;
 import com.game.lottery.service.UserProvisioningService;
 import com.game.lottery.support.IntegrationTestBase;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.transaction.PlatformTransactionManager;
 
 import javax.sql.DataSource;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -43,6 +54,20 @@ class UserProvisioningRaceIT extends IntegrationTestBase {
     private DataSource dataSource;
     @Autowired
     private JdbcTemplate jdbcTemplate;
+    @Autowired
+    private UserRepository userRepository;
+    @Autowired
+    private UserProfileRepository userProfileRepository;
+    @Autowired
+    private ApplicationEventPublisher eventPublisher;
+    @Autowired
+    private PhoneVerificationProperties phoneVerificationProperties;
+    @Autowired
+    private ReauthGuard reauthGuard;
+    @Autowired
+    private LockTimeouts lockTimeouts;
+    @Autowired
+    private PlatformTransactionManager transactionManager;
 
     private final ExecutorService executor = Executors.newFixedThreadPool(THREADS);
 
@@ -104,6 +129,39 @@ class UserProvisioningRaceIT extends IntegrationTestBase {
                 .andExpect(jsonPath("$.error").value("INTERNAL_ERROR"))
                 .andExpect(jsonPath("$.path").value("/api/v1/users/me"));
         assertThat(usersWithSub(userId)).isZero();
+    }
+
+    @Test
+    void ensureUserExists_shouldKeepTheCommittedUser_whenConcurrentFirstRequestCommitsBetweenLookupAndInsert() {
+        // The other first request commits after our lookup found nothing but before our insert: the insert must fail
+        // with the unique violation the retry expects, and must not write our empty user over the committed one
+        UUID userId = UUID.randomUUID();
+        assertThat(userProvisioningService.ensureUserExists(jwt(userId))).isEqualTo(userId);
+        jdbcTemplate.update("update lottery.user_profiles set country = 'UA' where user_id = ?", userId);
+
+        assertThat(serviceWithStaleFirstLookup().ensureUserExists(jwt(userId))).isEqualTo(userId);
+
+        assertThat(usersWithSub(userId)).isEqualTo(1);
+        assertThat(jdbcTemplate.queryForObject("select country from lottery.user_profiles where user_id = ?",
+                String.class, userId)).isEqualTo("UA");
+    }
+
+    /** A provisioning service whose first {@code findByKeycloakSub} misses, as if the row was committed just after. */
+    private UserProvisioningService serviceWithStaleFirstLookup() {
+        AtomicBoolean firstLookup = new AtomicBoolean(true);
+        UserRepository stale = (UserRepository) Proxy.newProxyInstance(UserRepository.class.getClassLoader(),
+                new Class<?>[] { UserRepository.class }, (proxy, method, args) -> {
+                    if ("findByKeycloakSub".equals(method.getName()) && firstLookup.getAndSet(false)) {
+                        return Optional.empty();
+                    }
+                    try {
+                        return method.invoke(userRepository, args);
+                    } catch (InvocationTargetException e) {
+                        throw e.getCause();
+                    }
+                });
+        return new UserProvisioningService(stale, eventPublisher, phoneVerificationProperties, reauthGuard,
+                userProfileRepository, lockTimeouts, transactionManager);
     }
 
     private static Jwt jwt(UUID userId) {

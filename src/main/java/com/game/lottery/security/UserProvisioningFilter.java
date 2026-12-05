@@ -1,6 +1,5 @@
 package com.game.lottery.security;
 
-import com.game.lottery.exception.ApiException;
 import com.game.lottery.service.UserProvisioningService;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
@@ -22,8 +21,10 @@ public class UserProvisioningFilter extends OncePerRequestFilter {
 
     private final UserProvisioningService userProvisioningService;
     /**
-     * MVC's exception resolver chain: a domain exception from provisioning is thrown outside handler invocation, so
+     * MVC's exception resolver chain: an exception from provisioning is thrown outside handler invocation, so
      * {@code GlobalExceptionHandler} only renders it (as {@code ErrorResponse}, spec 9.3) when it is handed over here.
+     * That covers infrastructure failures too (no database connection, a non-unique integrity violation), which
+     * otherwise reached the container and answered with its default error body.
      */
     private final HandlerExceptionResolver handlerExceptionResolver;
 
@@ -37,7 +38,7 @@ public class UserProvisioningFilter extends OncePerRequestFilter {
                 UUID userId;
                 try {
                     userId = userProvisioningService.ensureUserExists(jwtAuth.getToken());
-                } catch (ApiException e) {
+                } catch (RuntimeException e) {
                     if (handlerExceptionResolver.resolveException(request, response, null, e) == null) {
                         throw e;
                     }
