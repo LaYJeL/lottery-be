@@ -3,9 +3,9 @@ package com.game.lottery.service;
 import com.game.lottery.config.CacheConfig;
 import com.game.lottery.model.User;
 import com.game.lottery.repository.UserRepository;
+import com.game.lottery.support.IntegrationTestBase;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.mock.mockito.MockBean;
 import org.springframework.cache.CacheManager;
 import org.springframework.security.oauth2.jwt.Jwt;
@@ -16,8 +16,12 @@ import java.util.UUID;
 import static org.mockito.Mockito.*;
 import static org.junit.jupiter.api.Assertions.*;
 
-@SpringBootTest(classes = { com.game.lottery.LotteryApplication.class })
-public class UserProvisioningCacheTest {
+/**
+ * The user lookup by Keycloak subject is cached. {@link UserRepository} is mocked, but the full context (Liquibase,
+ * JPA, the other repositories) still needs a database, so this runs on the Testcontainers base like the other
+ * context tests.
+ */
+public class UserProvisioningCacheTest extends IntegrationTestBase {
 
     @Autowired
     private UserProvisioningService userProvisioningService;

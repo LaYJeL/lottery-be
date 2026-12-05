@@ -20,6 +20,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.mock.mockito.MockBean;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.TestPropertySource;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -32,8 +33,14 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doNothing;
 
+/**
+ * Legacy entry approval workflow. Paid competition entry is frozen by default (spec 4.1,
+ * {@code app.features.legacy.paid-competitions-enabled=false}, covered by {@code LegacyFreezeIT}); this test switches
+ * it on for its own context only. The wallet is mocked, so no money moves.
+ */
 @SpringBootTest
 @Testcontainers
+@TestPropertySource(properties = "app.features.legacy.paid-competitions-enabled=true")
 public class CompetitionEntryApprovalTest {
 
     @Container

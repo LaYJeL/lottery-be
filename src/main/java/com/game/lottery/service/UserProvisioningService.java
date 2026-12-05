@@ -8,102 +8,173 @@ import com.game.lottery.model.UserProfile;
 import com.game.lottery.persistence.LockTimeouts;
 import com.game.lottery.repository.UserProfileRepository;
 import com.game.lottery.repository.UserRepository;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import com.game.lottery.config.CacheConfig;
 import com.game.lottery.config.PhoneVerificationProperties;
 import com.game.lottery.dto.UserUpdateRequest;
+import com.game.lottery.exception.InternalInvariantException;
 import com.game.lottery.exception.InvalidRequestException;
 import com.game.lottery.exception.UserNotFoundException;
+import com.game.lottery.persistence.PgErrors;
 import com.game.lottery.security.ReauthGuard;
 import com.game.lottery.util.PhoneNumbers;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.cache.annotation.Cacheable;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionOperations;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.Objects;
+import java.util.Optional;
 import java.util.UUID;
 
 import static com.game.lottery.enums.VerificationLevel.*;
 
 @Slf4j
 @Service
-@RequiredArgsConstructor
 public class UserProvisioningService {
 
     private final UserRepository userRepository;
-    private final org.springframework.context.ApplicationEventPublisher eventPublisher;
+    private final ApplicationEventPublisher eventPublisher;
     private final PhoneVerificationProperties phoneVerificationProperties;
     private final ReauthGuard reauthGuard;
     private final UserProfileRepository userProfileRepository;
     private final LockTimeouts lockTimeouts;
+    /** Own transaction for find-or-create, so a lost insert race can be retried after the rollback. */
+    private final TransactionOperations provisioningTransaction;
 
-    @Transactional
+    @Autowired
+    public UserProvisioningService(UserRepository userRepository, ApplicationEventPublisher eventPublisher,
+            PhoneVerificationProperties phoneVerificationProperties, ReauthGuard reauthGuard,
+            UserProfileRepository userProfileRepository, LockTimeouts lockTimeouts,
+            PlatformTransactionManager transactionManager) {
+        this(userRepository, eventPublisher, phoneVerificationProperties, reauthGuard, userProfileRepository,
+                lockTimeouts, requiresNew(transactionManager));
+    }
+
+    UserProvisioningService(UserRepository userRepository, ApplicationEventPublisher eventPublisher,
+            PhoneVerificationProperties phoneVerificationProperties, ReauthGuard reauthGuard,
+            UserProfileRepository userProfileRepository, LockTimeouts lockTimeouts,
+            TransactionOperations provisioningTransaction) {
+        this.userRepository = userRepository;
+        this.eventPublisher = eventPublisher;
+        this.phoneVerificationProperties = phoneVerificationProperties;
+        this.reauthGuard = reauthGuard;
+        this.userProfileRepository = userProfileRepository;
+        this.lockTimeouts = lockTimeouts;
+        this.provisioningTransaction = provisioningTransaction;
+    }
+
+    private static TransactionTemplate requiresNew(PlatformTransactionManager transactionManager) {
+        TransactionTemplate template = new TransactionTemplate(transactionManager);
+        template.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        return template;
+    }
+
+    /**
+     * Returns the internal id of the token's user, creating the user on first sight (id = Keycloak {@code sub}).
+     * <p>
+     * A browser sends several API calls at once right after the first login, and each one provisions the user. The
+     * lookup and insert therefore run in their own transaction: when a concurrent request commits the same user first,
+     * our insert fails with a unique violation at commit, that transaction is rolled back, and the user committed by
+     * the other request is read in a new transaction (before, the duplicate key surfaced as HTTP 500).
+     * <p>
+     * A unique violation that the retry cannot explain (still no user with this {@code keycloak_sub}, e.g. a row with
+     * id = sub that belongs to another subject) is broken data, not a race: it is logged with the violated constraint
+     * and fails with {@link InternalInvariantException} (500 {@code INTERNAL_ERROR}).
+     */
     @Cacheable(value = CacheConfig.USERS_BY_SUB_CACHE, key = "#jwt.subject")
     public UUID ensureUserExists(Jwt jwt) {
         String sub = jwt.getSubject();
 
-        UUID userId = userRepository.findByKeycloakSub(sub)
-                .map(u -> {
-                    log.info("User {} found in database", u.getId());
-                    syncUserData(u, jwt);
-                    return u.getId();
-                })
-                .orElseGet(() -> createUserSafe(jwt, sub));
+        UUID userId;
+        try {
+            userId = provisioningTransaction.execute(status -> findAndSync(jwt, sub)
+                    .orElseGet(() -> createUser(jwt, sub)));
+        } catch (DataIntegrityViolationException e) {
+            if (!PgErrors.UNIQUE_VIOLATION.equals(PgErrors.sqlState(e).orElse(null))) {
+                throw e;
+            }
+            String constraint = PgErrors.constraintName(e).orElse("unknown constraint");
+            Optional<UUID> existing = provisioningTransaction.execute(status -> findAndSync(jwt, sub));
+            if (existing == null || existing.isEmpty()) {
+                log.error("Provisioning of user {} failed: unique violation on {}, but no user with this keycloak_sub "
+                        + "exists (conflicting row, not a concurrent first request)", sub, constraint);
+                throw new InternalInvariantException("User provisioning conflict on " + constraint, e);
+            }
+            log.info("User {} was provisioned by a concurrent request (unique violation on {}); using the existing row",
+                    sub, constraint);
+            userId = existing.get();
+        }
 
+        // Daily login signal for LOGIN tasks: published on every cache miss, also for existing users (counted once
+        // per day by GamificationService)
         eventPublisher.publishEvent(new com.game.lottery.event.TaskActionEvent(this, userId,
                 com.game.lottery.enums.TaskActionType.LOGIN, 1));
         return userId;
     }
 
+    private Optional<UUID> findAndSync(Jwt jwt, String sub) {
+        return userRepository.findByKeycloakSub(sub)
+                .map(u -> {
+                    log.info("User {} found in database", u.getId());
+                    syncUserData(u, jwt);
+                    return u.getId();
+                });
+    }
+
+    /**
+     * Fills profile values the user has not set yet from the token, and takes over the token's {@code email_verified}
+     * only for the address that is stored. It runs on every {@code users_by_sub} cache miss, while the access token
+     * still carries the claims of the login (and a profile edit in the app never changes the names in Keycloak), so it
+     * never overwrites a value the user changed in the app ({@link #updateProfile}, {@link #updateEmailLocal}): before,
+     * every cache miss reverted those edits to the token's values.
+     */
     private void syncUserData(User user, Jwt jwt) {
         boolean changed = false;
         UserProfile profile = user.getProfile();
 
         String email = jwt.getClaimAsString("email");
-        if (email != null && !email.equals(profile.getEmail())) {
+        if (isBlank(profile.getEmail()) && !isBlank(email)) {
             profile.setEmail(email);
-            // If email changed, maybe reset verification?
-            // Keycloak usually verifies email before issuing token with email_verified=true
             changed = true;
         }
 
-        // Sync email_verified status from Token
+        // Keycloak verifies the address it puts into the token; that says nothing about another stored address
         Boolean emailVerified = jwt.getClaimAsBoolean("email_verified");
-        if (emailVerified != null && emailVerified != user.getChecklist().isEmailVerified()) {
+        if (emailVerified != null && email != null && email.equalsIgnoreCase(profile.getEmail())
+                && emailVerified != user.getChecklist().isEmailVerified()) {
             user.getChecklist().setEmailVerified(emailVerified);
             changed = true;
         }
 
         String givenName = jwt.getClaimAsString("given_name");
-        if (givenName != null && !givenName.equals(profile.getFirstName())) {
+        if (isBlank(profile.getFirstName()) && !isBlank(givenName)) {
             profile.setFirstName(givenName);
             changed = true;
         }
 
         String familyName = jwt.getClaimAsString("family_name");
-        if (familyName != null && !familyName.equals(profile.getLastName())) {
+        if (isBlank(profile.getLastName()) && !isBlank(familyName)) {
             profile.setLastName(familyName);
             changed = true;
         }
 
         if (changed) {
+            user.getChecklist().syncFromProfile(profile);
             userRepository.save(user);
             log.info("Synced user data from Keycloak token for user {}", user.getId());
         }
     }
 
-    private UUID createUserSafe(Jwt jwt, String sub) {
-        try {
-            return createUser(jwt, sub);
-        } catch (DataIntegrityViolationException e) {
-            log.warn("Race condition for user {}. Fetching existing ID.", sub);
-            return userRepository.findByKeycloakSub(sub)
-                    .map(User::getId)
-                    .orElseThrow(() -> new IllegalStateException("User creation failed", e));
-        }
+    private static boolean isBlank(String value) {
+        return value == null || value.isBlank();
     }
 
     private UUID createUser(Jwt jwt, String sub) {

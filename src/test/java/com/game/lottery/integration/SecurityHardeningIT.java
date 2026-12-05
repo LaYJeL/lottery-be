@@ -7,6 +7,7 @@ import org.springframework.boot.autoconfigure.security.oauth2.resource.OAuth2Res
 import org.springframework.core.env.Environment;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
+import org.springframework.test.web.servlet.MvcResult;
 
 import java.util.UUID;
 
@@ -62,6 +63,16 @@ class SecurityHardeningIT extends IntegrationTestBase {
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
                 .andExpect(jsonPath("$.status").value(401))
                 .andExpect(jsonPath("$.error").value("UNAUTHORIZED"));
+    }
+
+    @Test
+    void protectedEndpoint_shouldNotCreateHttpSession_whenNoToken() throws Exception {
+        // Stateless JWT API: an anonymous 401 must not store the request in a new server session (JSESSIONID)
+        MvcResult result = mockMvc.perform(get("/api/v1/points/balance"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(header().doesNotExist(HttpHeaders.SET_COOKIE))
+                .andReturn();
+        assertThat(result.getRequest().getSession(false)).isNull();
     }
 
     @Test

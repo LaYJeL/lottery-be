@@ -5,6 +5,7 @@ import com.game.lottery.security.JsonSecurityErrorHandler;
 import com.game.lottery.security.UserProvisioningFilter;
 import com.game.lottery.service.UserProvisioningService;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.security.config.Customizer;
@@ -12,12 +13,14 @@ import org.springframework.security.config.annotation.method.configuration.Enabl
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
+import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationConverter;
 import org.springframework.security.oauth2.server.resource.web.authentication.BearerTokenAuthenticationFilter;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.CorsConfigurationSource;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
+import org.springframework.web.servlet.HandlerExceptionResolver;
 
 @Configuration
 @EnableWebSecurity
@@ -30,13 +33,16 @@ public class SecurityConfig {
     private final ObjectMapper objectMapper;
 
     @Bean
-    public SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
+    public SecurityFilterChain securityFilterChain(HttpSecurity http,
+            @Qualifier("handlerExceptionResolver") HandlerExceptionResolver handlerExceptionResolver) throws Exception {
         // Filter-level 401/403 (missing or invalid JWT, admin URL rule) get the same ErrorResponse JSON as the
         // exceptions handled by GlobalExceptionHandler (spec 9.3)
         JsonSecurityErrorHandler securityErrorHandler = new JsonSecurityErrorHandler(objectMapper);
         http
                 .cors(Customizer.withDefaults())
                 .csrf(AbstractHttpConfigurer::disable)
+                // Stateless JWT API: no server session, not even to cache the request of an anonymous 401
+                .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(auth -> auth
                         // springdoc is disabled unless SWAGGER_ENABLED=true, so the docs paths 404 outside local
                         .requestMatchers("/api/public/**", "/api/v1/health", "/actuator/health",
@@ -52,7 +58,8 @@ public class SecurityConfig {
                         .authenticationEntryPoint(securityErrorHandler)
                         .accessDeniedHandler(securityErrorHandler)
                         .jwt(jwt -> jwt.jwtAuthenticationConverter(jwtAuthenticationConverter())))
-                .addFilterAfter(new UserProvisioningFilter(userProvisioningService),
+                // A domain exception from provisioning goes to GlobalExceptionHandler, like one from a controller
+                .addFilterAfter(new UserProvisioningFilter(userProvisioningService, handlerExceptionResolver),
                         BearerTokenAuthenticationFilter.class);
 
         return http.build();

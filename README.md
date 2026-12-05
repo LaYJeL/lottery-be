@@ -37,10 +37,17 @@ Secrets are never committed; `application.yml` reads them from environment varia
 1.  Copy `.env.example` to `.env` (git-ignored) and fill in local values.
 2.  `keycloak/import/lottery-realm.json` is a structure-only template: Keycloak generates signing keys and the
     `lottery-backend` client secret on the first import. Copy the generated secret from the Keycloak admin console
-    (Clients → lottery-backend → Credentials) into `KEYCLOAK_CREDENTIALS_SECRET`.
+    (Clients → lottery-backend → Credentials) into `KEYCLOAK_CREDENTIALS_SECRET`, or run
+    `scripts/smoke/kc-client-secret.sh`, which writes it into `.env`.
 3.  Optional local admin user: copy `keycloak/lottery-users-0.json.example` to `keycloak/import/lottery-users-0.json`
     (git-ignored) before the first `docker-compose up`; change the temporary password on first login.
+    * The realm stores the e-mail address as the username, so you sign in with the e-mail address (`admin@example.com`).
+    * The file must be readable by the Keycloak container user (uid 1000), e.g. `chmod 644`.
+    * It is read only on the first import into an empty Keycloak database (`docker compose down -v` to import again).
 4.  Swagger UI is disabled unless `SWAGGER_ENABLED=true` (set automatically by docker-compose for local use).
+5.  If `quay.io` is not reachable, set `KEYCLOAK_IMAGE=keycloak/keycloak:26.4.7` in `.env` (the same image on Docker Hub).
+6.  A scripted local full-stack smoke test (backend, frontend, Keycloak, signed BitLabs postbacks, Playwright) is in
+    [`scripts/smoke/README.md`](scripts/smoke/README.md).
 
 ### Running the Application
 1.  Start the infrastructure (PostgreSQL, Keycloak, etc.):

@@ -2,7 +2,7 @@
   "realm": "lottery",
   "users": [
     {
-      "username": "admin",
+      "username": "admin@example.com",
       "enabled": true,
       "emailVerified": true,
       "firstName": "Admin",

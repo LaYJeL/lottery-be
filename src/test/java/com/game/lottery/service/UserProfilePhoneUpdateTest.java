@@ -19,6 +19,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.transaction.support.TransactionOperations;
 
 import java.util.Optional;
 import java.util.UUID;
@@ -56,7 +57,7 @@ class UserProfilePhoneUpdateTest {
     @BeforeEach
     void setUp() {
         service = new UserProvisioningService(userRepository, eventPublisher, new PhoneVerificationProperties(),
-                reauthGuard, userProfileRepository, lockTimeouts);
+                reauthGuard, userProfileRepository, lockTimeouts, TransactionOperations.withoutTransaction());
         user = new User();
         user.setId(userId);
         UserProfile profile = UserProfile.empty(user);
