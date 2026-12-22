@@ -34,6 +34,14 @@ public interface ConversionRepository extends JpaRepository<Conversion, UUID> {
     long countByUserIdAndOfferIdAndStatusNotIn(@Param("userId") UUID userId, @Param("offerId") UUID offerId,
             @Param("statuses") Collection<ConversionStatus> statuses);
 
+    /**
+     * Points the user has earned from conversions that still stand (pending or released, bonus included). Reversed,
+     * rejected and not yet reviewed conversions do not count, so the user's level follows reversals by itself.
+     */
+    @Query("select coalesce(sum(c.rewardPoints), 0) from Conversion c where c.userId = :userId and c.status in ("
+            + "com.game.lottery.enums.ConversionStatus.PENDING, com.game.lottery.enums.ConversionStatus.APPROVED)")
+    long sumEarnedPoints(@Param("userId") UUID userId);
+
     /** Business-row lock (spec 6.5 step 3). */
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select c from Conversion c where c.id = :id")

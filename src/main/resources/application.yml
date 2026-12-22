@@ -98,6 +98,18 @@ app:
     max-margin: 0.50
     min-hold-days: 7
 
+  gamification:
+    bonuses-enabled: ${APP_GAMIFICATION_BONUSES_ENABLED:true}   # false: no bonus on new conversions, levels still shown
+    zone: ${APP_GAMIFICATION_ZONE:Europe/Kyiv}                  # its midnight ends a check-in day
+    max-bonus-rate: 0.10            # cap of level + streak bonus; paid out of the platform margin
+    levels:                         # by points earned from conversions that still stand
+      BRONZE: { min-points: 0,     bonus-rate: 0.00 }
+      SILVER: { min-points: 5000,  bonus-rate: 0.03 }
+      GOLD:   { min-points: 25000, bonus-rate: 0.05 }
+    streak-milestones:              # consecutive check-in days; the longest reached one counts
+      - { days: 7,  bonus-rate: 0.01 }
+      - { days: 30, bonus-rate: 0.02 }
+
   networks:
     public-base-url: ${APP_PUBLIC_API_BASE_URL:http://localhost:8088}   # scheme+host(+port) EXACTLY as registered at the network
     secrets:
@@ -171,6 +183,7 @@ app:
       offerwall:   { capacity: 30,  refill-period: PT1M, key: USER }
       redemption:  { capacity: 10,  refill-period: PT1M, key: USER }
       otp-confirm: { capacity: 10,  refill-period: PT1H, key: USER }
+      check-in:    { capacity: 10,  refill-period: PT1M, key: USER }
       postback:    { capacity: 600, refill-period: PT1M, key: IP, skip-allowlisted-sources: true }
       read:        { capacity: 100, refill-period: PT1M, key: USER }
 

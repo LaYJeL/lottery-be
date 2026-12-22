@@ -441,29 +441,57 @@ async function main() {
       log(`postback ${url.replace(/hash=[0-9a-f]+/, 'hash=…')} -> ${res.status} ${res.body}`);
       return res;
     };
+    /** What a base reward becomes for the user right now: the level and streak bonus is added, rounded down. */
+    const withBonus = async (basePoints) => {
+      const summary = (await api(user.token, 'GET', '/api/v1/gamification/me')).json;
+      return basePoints + Math.floor((basePoints * Math.round(summary.totalBonusRate * 10000)) / 10000);
+    };
     ctx.tx1 = `smk${RUN}a`;
     ctx.tx2 = `smk${RUN}b`;
+
+    // ---------------------------------------------------------------- levels and streaks
+    await step('user: daily check-in from the dashboard', async () => {
+      const before = (await api(user.token, 'GET', '/api/v1/gamification/me')).json;
+      await goto(user, '/');
+      if (!before.streak.checkedInToday) {
+        await user.page.getByRole('button', { name: 'Check in' }).click();
+        await settle(user.page);
+      }
+      await shot(user.page, '10a-dashboard-checked-in');
+      check('dashboard shows that the user checked in today', (await textOf(user.page)).includes('Checked in today'));
+      const again = await api(user.token, 'POST', '/api/v1/gamification/check-in');
+      const expected = before.streak.checkedInToday ? before.streak.current : before.streak.current + 1;
+      check('a second check-in the same day changes nothing', again.status === 200 && again.json?.streak.current === expected
+        && again.json?.streak.checkedInToday === true, `${again.status} ${JSON.stringify(again.json?.streak)}`);
+    });
+
     await step('postback: credit, duplicate, second credit', async () => {
       ctx.b0 = (await api(user.token, 'GET', '/api/v1/points/balance')).json;
       log(`balance before the postbacks: ${JSON.stringify(ctx.b0)}`);
       const bad = await send(buildSignedUrl({ base: PUBLIC_BASE, code: 'bitlabs', secret: 'wrong-secret',
         params: { uid: ctx.bitlabsUid, tx: `${ctx.tx1}x`, type: 'COMPLETE', usd: '1.00', state: 'COMPLETED' } }));
       check('postback with a wrong signature is 403', bad.status === 403, `${bad.status} ${bad.body}`);
+      ctx.reward1 = await withBonus(7000);
       const p = { uid: ctx.bitlabsUid, tx: ctx.tx1, type: 'COMPLETE', usd: '10.00', val: '7000', state: 'COMPLETED', offer_id: 'smoke' };
       const r1 = await postback(p);
       check('credit postback answered 200 OK', r1.status === 200 && r1.body === 'OK', `${r1.status} ${r1.body}`);
       const r2 = await postback(p);
       check('duplicate postback answered 200 OK', r2.status === 200 && r2.body === 'OK', `${r2.status} ${r2.body}`);
       const conv = sql(`SELECT count(*) || '|' || max(reward_points) || '|' || max(status) FROM lottery.conversions WHERE external_txn_id = '${ctx.tx1}'`);
-      check('exactly one conversion, 7000 points, PENDING (credited once)', conv === '1|7000|PENDING', conv);
+      check(`exactly one conversion, ${ctx.reward1} points, PENDING (credited once)`, conv === `1|${ctx.reward1}|PENDING`, conv);
       const events = sql(`SELECT string_agg(processing_status, ',' ORDER BY received_at) FROM lottery.postback_events WHERE raw_query LIKE '%tx=${ctx.tx1}&%'`);
       check('postback_events: APPLIED then DUPLICATE', events === 'APPLIED,DUPLICATE', events);
       const ledger = sql(`SELECT count(*) FROM lottery.points_transactions WHERE idempotency_key LIKE 'conv:' || (SELECT id FROM lottery.conversions WHERE external_txn_id = '${ctx.tx1}') || ':%'`);
       check('one ledger transaction for the credit', ledger === '1', ledger);
+      const level = (await api(user.token, 'GET', '/api/v1/gamification/me')).json?.level.current;
+      check('the first credit lifts the user to Silver or higher', level === 'SILVER' || level === 'GOLD', level);
+      ctx.reward2 = await withBonus(1400);
+      check('the second credit gets a bonus', ctx.reward2 > 1400, `${ctx.reward2}`);
+      ctx.rewards = ctx.reward1 + ctx.reward2;
       const r3 = await postback({ uid: ctx.bitlabsUid, tx: ctx.tx2, type: 'COMPLETE', usd: '2.00', val: '1400', state: 'COMPLETED' });
       check('second credit postback answered 200 OK', r3.status === 200, `${r3.status} ${r3.body}`);
       const bal = (await api(user.token, 'GET', '/api/v1/points/balance')).json;
-      check('balance: +8400 pending, available unchanged', bal?.pending === ctx.b0.pending + 8400 && bal?.available === ctx.b0.available,
+      check(`balance: +${ctx.rewards} pending, available unchanged`, bal?.pending === ctx.b0.pending + ctx.rewards && bal?.available === ctx.b0.available,
         JSON.stringify(bal));
     });
 
@@ -471,14 +499,14 @@ async function main() {
       await goto(user, '/points');
       await shot(user.page, '11-points-pending');
       const body = await textOf(user.page);
-      const pending = (ctx.b0.pending + 8400).toLocaleString('en-US');
+      const pending = (ctx.b0.pending + ctx.rewards).toLocaleString('en-US');
       check('points page shows the pending conversions', /Pending/.test(body) && body.includes(pending), body.slice(0, 200).replace(/\s+/g, ' '));
     });
 
     await step('hold release job makes the points AVAILABLE', async () => {
       sql(`UPDATE lottery.conversions SET hold_until = now() - interval '1 minute' WHERE user_id = '${ctx.userId}' AND status = 'PENDING'`);
       log('hold_until moved into the past (local DB only); waiting for the conversionHoldRelease job');
-      ctx.available = ctx.b0.available + ctx.b0.pending + 8400;
+      ctx.available = ctx.b0.available + ctx.b0.pending + ctx.rewards;
       const bal = await poll(async () => {
         const b = (await api(user.token, 'GET', '/api/v1/points/balance')).json;
         return b && b.available === ctx.available && b.pending === 0 ? b : null;
@@ -621,11 +649,11 @@ async function main() {
       const st = sql(`SELECT status FROM lottery.conversions WHERE external_txn_id = '${ctx.tx2}'`);
       check('conversion REVERSED', st === 'REVERSED', st);
       const bal = (await api(user.token, 'GET', '/api/v1/points/balance')).json;
-      check('1400 points clawed back from available, no debt', bal?.available === before.available - 1400 && bal?.debt === 0,
+      check(`${ctx.reward2} points (bonus included) clawed back from available, no debt`, bal?.available === before.available - ctx.reward2 && bal?.debt === 0,
         `${JSON.stringify(before)} -> ${JSON.stringify(bal)}`);
       const again = await postback({ uid: ctx.bitlabsUid, tx: `r${ctx.tx2}`, ref: ctx.tx2, type: 'RECONCILIATION', usd: '-2.00', val: '-1400', state: 'COMPLETED' });
       const bal2 = (await api(user.token, 'GET', '/api/v1/points/balance')).json;
-      check('duplicate reversal is a no-op', again.status === 200 && bal2?.available === before.available - 1400, JSON.stringify(bal2));
+      check('duplicate reversal is a no-op', again.status === 200 && bal2?.available === before.available - ctx.reward2, JSON.stringify(bal2));
       await goto(user, '/points');
       await shot(user.page, '19-points-after-reversal');
       await goto(admin, '/admin/conversions');

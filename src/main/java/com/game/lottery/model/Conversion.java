@@ -1,6 +1,7 @@
 package com.game.lottery.model;
 
 import com.game.lottery.enums.ConversionStatus;
+import com.game.lottery.enums.UserLevel;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
@@ -81,8 +82,26 @@ public class Conversion extends Auditable {
     @Column(name = "margin_applied", nullable = false, precision = 5, scale = 4)
     private BigDecimal marginApplied;
 
+    /** Total credited to the user, {@link #bonusPoints} included; the ledger posts exactly this amount. */
     @Column(name = "reward_points", nullable = false)
     private long rewardPoints;
+
+    /** Level + streak bonus rate at creation; an admin credit of an UNDER_REVIEW conversion applies it again. */
+    @Column(name = "bonus_rate", nullable = false, precision = 5, scale = 4)
+    @Builder.Default
+    private BigDecimal bonusRate = BigDecimal.ZERO;
+
+    /** The part of {@link #rewardPoints} that comes from the level and streak bonus. */
+    @Column(name = "bonus_points", nullable = false)
+    @Builder.Default
+    private long bonusPoints = 0;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "level_at_credit", length = 16)
+    private UserLevel levelAtCredit;
+
+    @Column(name = "streak_at_credit")
+    private Integer streakAtCredit;
 
     @Enumerated(EnumType.STRING)
     @Column(name = "status", nullable = false, length = 16)

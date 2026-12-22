@@ -17,12 +17,12 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 /**
  * Spec 13 / BE-2 item 8: with {@code SWAGGER_ENABLED=true} (the variable {@code application.yml} reads for
  * {@code springdoc.api-docs.enabled} and {@code springdoc.swagger-ui.enabled}) the OpenAPI document and Swagger UI are
- * served and list every endpoint added by the offerwall/points MVP (spec 9.2).
+ * served and list every endpoint added by the offerwall/points MVP (spec 9.2) and by the gamification stage.
  */
 @TestPropertySource(properties = "SWAGGER_ENABLED=true")
 class OpenApiDocsIT extends IntegrationTestBase {
 
-    /** Path → HTTP methods (lower case, as in the OpenAPI document) of the new endpoints in spec 9.2. */
+    /** Path → HTTP methods (lower case, as in the OpenAPI document) of the new endpoints. */
     private static final Map<String, List<String>> NEW_ENDPOINTS = Map.ofEntries(
             Map.entry("/api/v1/offers", List.of("get")),
             Map.entry("/api/v1/offers/{offerId}/click", List.of("post")),
@@ -31,6 +31,8 @@ class OpenApiDocsIT extends IntegrationTestBase {
             Map.entry("/api/v1/points/balance", List.of("get")),
             Map.entry("/api/v1/points/ledger", List.of("get")),
             Map.entry("/api/v1/points/conversions", List.of("get")),
+            Map.entry("/api/v1/gamification/me", List.of("get")),
+            Map.entry("/api/v1/gamification/check-in", List.of("post")),
             Map.entry("/api/v1/redemption-options", List.of("get")),
             Map.entry("/api/v1/redemptions/eligibility", List.of("get")),
             Map.entry("/api/v1/redemptions", List.of("get", "post")),
