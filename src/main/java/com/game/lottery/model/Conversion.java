@@ -69,7 +69,7 @@ public class Conversion extends Auditable {
     @Column(name = "external_offer_id", length = 128)
     private String externalOfferId;
 
-    /** GENERIC: offer title snapshot; BITLABS: {@code null}. */
+    /** GENERIC: offer title snapshot; offerwall networks: {@code null}. */
     @Column(name = "offer_name", length = 255)
     private String offerName;
 

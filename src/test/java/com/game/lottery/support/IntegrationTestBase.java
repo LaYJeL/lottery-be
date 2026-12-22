@@ -33,6 +33,7 @@ import static org.springframework.security.test.web.servlet.request.SecurityMock
 @TestPropertySource(properties = {
         "app.rate-limit.enabled=false",
         "app.networks.secrets.bitlabs=test-secret",
+        "app.networks.secrets.cpxresearch=test-cpx-secret",
         "app.networks.public-base-url=http://localhost",
         "app.clicks.ip-hash-pepper=pepper",
         "app.conversions.release-cron=-",

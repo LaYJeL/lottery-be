@@ -4,6 +4,7 @@ import com.game.lottery.service.postback.adapter.InvalidPostbackException;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -57,5 +58,13 @@ class QueryParamsTest {
         assertThat(QueryParams.parse(null).count("a")).isZero();
         assertThat(QueryParams.parse("").count("a")).isZero();
         assertThat(QueryParams.parse("&&").count("")).isZero();
+    }
+
+    @Test
+    void redact_shouldMaskOnlyNamedParametersIncludingEncodedNames_whenPresent() {
+        assertThat(QueryParams.redact("a=1&hash=x=y&h%61sh=z&b", Set.of("hash")))
+                .isEqualTo("a=1&hash=***&h%61sh=***&b");
+        assertThat(QueryParams.redact("a=1", Set.of())).isEqualTo("a=1");
+        assertThat(QueryParams.redact(null, Set.of("hash"))).isNull();
     }
 }

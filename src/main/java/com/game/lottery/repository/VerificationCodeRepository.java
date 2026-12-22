@@ -47,6 +47,12 @@ public interface VerificationCodeRepository extends JpaRepository<VerificationCo
     List<LocalDateTime> findCreatedAtByPhoneSince(@Param("phoneE164") String phoneE164,
             @Param("type") VerificationType type, @Param("since") LocalDateTime since);
 
+    /** Codes sent to anybody after {@code since}. */
+    long countByTypeAndCreatedAtAfter(VerificationType type, LocalDateTime since);
+
+    Optional<VerificationCode> findFirstByTypeAndCreatedAtAfterOrderByCreatedAtAsc(VerificationType type,
+            LocalDateTime since);
+
     /** Purges rows created before {@code cutoff}. */
     @Modifying
     @Query("delete from VerificationCode v where v.createdAt < :cutoff")

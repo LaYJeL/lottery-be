@@ -11,7 +11,7 @@ public interface PostbackAdapter {
 
     NetworkAdapterType type();
 
-    /** BITLABS: GET only; GENERIC: GET, POST. */
+    /** BITLABS, CPX_RESEARCH: GET only; GENERIC: GET, POST. */
     boolean supportsMethod(String httpMethod);
 
     /** Constant-time comparison only ({@code MessageDigest.isEqual} on byte arrays). Never log the secret. */

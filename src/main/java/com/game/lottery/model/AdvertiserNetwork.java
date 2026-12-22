@@ -82,7 +82,7 @@ public class AdvertiserNetwork extends Auditable {
     @Builder.Default
     private boolean active = true;
 
-    /** GENERIC networks only; {@code null} for BITLABS. */
+    /** GENERIC networks only; {@code null} for the offerwall adapters. */
     @JdbcTypeCode(SqlTypes.JSON)
     @Column(name = "postback_config", columnDefinition = "jsonb")
     private GenericPostbackConfig postbackConfig;

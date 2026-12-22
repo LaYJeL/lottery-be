@@ -7,6 +7,7 @@ import com.game.lottery.enums.VerificationType;
 import com.game.lottery.exception.FeatureDisabledException;
 import com.game.lottery.exception.InvalidRequestException;
 import com.game.lottery.exception.InvalidVerificationCodeException;
+import com.game.lottery.exception.PhoneCountryNotSupportedException;
 import com.game.lottery.exception.RateLimitExceededException;
 import com.game.lottery.exception.UserNotFoundException;
 import com.game.lottery.model.UserProfile;
@@ -21,8 +22,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.transaction.support.TransactionSynchronization;
-import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -48,6 +48,7 @@ public class UserVerificationService {
     private static final Duration HOUR = Duration.ofHours(1);
     private static final Duration DAY = Duration.ofDays(1);
     private static final int CODE_BOUND = 1_000_000;
+    private static final String CODE_PLACEHOLDER = "{code}";
 
     private final VerificationCodeRepository verificationCodeRepository;
     private final UserProfileRepository userProfileRepository;
@@ -58,28 +59,46 @@ public class UserVerificationService {
     private final GameBalanceConfig gameBalanceConfig;
     private final LockTimeouts lockTimeouts;
     private final JdbcTemplate jdbcTemplate;
+    private final TransactionTemplate transactionTemplate;
     private final Clock clock;
     private final SecureRandom random = new SecureRandom();
 
     /**
-     * Sends a new code to the user's current profile phone.
+     * Sends a new code to the user's current profile phone. The code is committed first and the provider is called
+     * outside the transaction (AGENTS.md 3.4/3.16), so no lock or connection waits for it.
      *
      * @throws InvalidRequestException     no or unnormalizable phone (400 VALIDATION_FAILED)
+     * @throws PhoneCountryNotSupportedException codes are not sent to this country (400)
      * @throws com.game.lottery.exception.PhoneAlreadyInUseException number bound to another account (409)
      * @throws RateLimitExceededException  durable send cap reached (429 + Retry-After)
      * @throws FeatureDisabledException    no SMS provider (403 FEATURE_DISABLED), checked first: no side effects
+     * @throws com.game.lottery.exception.SmsDeliveryException the provider did not accept the SMS (502); the attempt
+     *                                     still counts towards the caps
      */
-    @Transactional
     public void initiatePhoneVerification(UUID userId) {
         if (!smsService.isEnabled()) {
             throw new FeatureDisabledException("sms");
         }
+        VerificationCode issued = transactionTemplate.execute(status -> issueCode(userId));
+        String phone = issued.getPhoneE164();
+        smsService.sendSms(phone, properties.getMessageTemplate().replace(CODE_PLACEHOLDER, issued.getCode()),
+                issued.getId().toString());
+        log.info("Phone verification code sent userId={} phone={}", userId, PhoneNumbers.mask(phone));
+    }
+
+    /** Checks the number and the send caps, supersedes older codes and stores a new one. */
+    private VerificationCode issueCode(UUID userId) {
         lockTimeouts.apply();
         // Serializes sends of one user, so the durable caps cannot be raced
         UserProfile profile = userProfileRepository.findByUserIdForUpdate(userId)
                 .orElseThrow(() -> new UserNotFoundException("User not found"));
         String phone = PhoneNumbers.toE164(profile.getPhone(), properties.getLocalTrunkCountryCode())
                 .orElseThrow(() -> new InvalidRequestException("A valid phone number is required"));
+        if (properties.getAllowedCallingCodes().stream().noneMatch(code -> phone.startsWith("+" + code))) {
+            log.info("Phone verification refused, country not supported userId={} phone={}", userId,
+                    PhoneNumbers.mask(phone));
+            throw new PhoneCountryNotSupportedException("Verification codes are not sent to numbers of this country");
+        }
         // ... and sends to one number across users
         jdbcTemplate.queryForList("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", "phone-send:" + phone);
 
@@ -92,21 +111,21 @@ public class UserVerificationService {
                 verificationCodeRepository.findCreatedAtByPhoneSince(phone, VerificationType.PHONE_VERIFY,
                         localNow.minus(DAY)),
                 localNow, userId);
+        enforceTotalSendCap(localNow, userId);
 
         verificationCodeRepository.consumeOpenCodes(userId, VerificationType.PHONE_VERIFY, now);
-        String code = String.format("%06d", random.nextInt(CODE_BOUND));
-        verificationCodeRepository.save(VerificationCode.builder()
+        VerificationCode code = VerificationCode.builder()
+                .id(UUID.randomUUID())
                 .userId(userId)
                 .type(VerificationType.PHONE_VERIFY)
-                .code(code)
+                .code(String.format("%06d", random.nextInt(CODE_BOUND)))
                 .phoneE164(phone)
                 .expiresAt(localNow.plusMinutes(gameBalanceConfig.getVerificationCodeExpiryMinutes()))
                 .createdAt(localNow)
                 .attempts(0)
-                .build());
-
-        // External call after commit (AGENTS.md 3.4/3.16): never hold the row and advisory locks during the send
-        sendAfterCommit(phone, "Your verification code: " + code, userId);
+                .build();
+        verificationCodeRepository.save(code);
+        return code;
     }
 
     /**
@@ -154,23 +173,6 @@ public class UserVerificationService {
         log.info("Phone verification successful userId={} phone={}", userId, PhoneNumbers.mask(currentPhone));
     }
 
-    private void sendAfterCommit(String phone, String message, UUID userId) {
-        Runnable send = () -> {
-            smsService.sendSms(phone, message);
-            log.info("Phone verification code sent userId={} phone={}", userId, PhoneNumbers.mask(phone));
-        };
-        if (TransactionSynchronizationManager.isSynchronizationActive()) {
-            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-                @Override
-                public void afterCommit() {
-                    send.run();
-                }
-            });
-        } else {
-            send.run();
-        }
-    }
-
     /** Constant-time comparison (like the postback signatures); only a length mismatch returns early. */
     private static boolean codeMatches(String expected, String provided) {
         if (expected == null || provided == null) {
@@ -187,6 +189,20 @@ public class UserVerificationService {
             log.warn("Phone verification send cap reached userId={} retryAfterSeconds={}", userId, retryAfter);
             throw new RateLimitExceededException(retryAfter);
         }
+    }
+
+    private void enforceTotalSendCap(LocalDateTime localNow, UUID userId) {
+        LocalDateTime since = localNow.minus(DAY);
+        if (verificationCodeRepository.countByTypeAndCreatedAtAfter(VerificationType.PHONE_VERIFY, since)
+                < properties.getMaxTotalSendsPerDay()) {
+            return;
+        }
+        long retryAfter = verificationCodeRepository
+                .findFirstByTypeAndCreatedAtAfterOrderByCreatedAtAsc(VerificationType.PHONE_VERIFY, since)
+                .map(oldest -> secondsUntil(oldest.getCreatedAt().plus(DAY), localNow)).orElse(1L);
+        log.error("Daily SMS limit of the whole application reached, codes are not sent userId={} limit={} "
+                + "retryAfterSeconds={}", userId, properties.getMaxTotalSendsPerDay(), retryAfter);
+        throw new RateLimitExceededException(retryAfter);
     }
 
     /**

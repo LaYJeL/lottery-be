@@ -74,7 +74,7 @@ class UserFlowIntegrationTest extends IntegrationTestBase {
         updateRequest.setFirstName("Alice");
         updateRequest.setLastName("Wonderland");
         updateRequest.setCountry("UK");
-        updateRequest.setPhoneNumber("+441234567890");
+        updateRequest.setPhoneNumber("+380671234567");
         updateRequest.setBirthDate(LocalDate.of(1990, 1, 1));
 
         mockMvc.perform(put("/api/v1/users/me").with(userJwt(userId))
@@ -105,7 +105,7 @@ class UserFlowIntegrationTest extends IntegrationTestBase {
         mockMvc.perform(get("/api/v1/users/me").with(userJwt(userId)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.firstName").value("Alice"))
-                .andExpect(jsonPath("$.phoneNumber").value("+441234567890"))
+                .andExpect(jsonPath("$.phoneNumber").value("+380671234567"))
                 .andExpect(jsonPath("$.verificationLevel").value("BASIC"));
     }
 }

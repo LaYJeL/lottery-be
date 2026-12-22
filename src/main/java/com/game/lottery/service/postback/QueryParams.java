@@ -10,6 +10,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
@@ -24,6 +25,7 @@ public final class QueryParams {
     /** Unreplaced provider macro, e.g. {@code [%REF%]}. */
     private static final Pattern MACRO = Pattern.compile("^\\[%.*%]$");
     private static final int HEX_RADIX = 16;
+    static final String REDACTED = "***";
 
     private final Map<String, List<Value>> values;
 
@@ -85,6 +87,20 @@ public final class QueryParams {
     /** All decoded values of {@code name} (absent values included). */
     public List<String> all(String name) {
         return values.getOrDefault(name, List.of()).stream().map(Value::decoded).toList();
+    }
+
+    /** {@code query} with the value of every parameter in {@code names} replaced by {@value #REDACTED}. */
+    public static String redact(String query, Set<String> names) {
+        if (query == null || query.isEmpty() || names.isEmpty()) {
+            return query;
+        }
+        List<String> out = new ArrayList<>();
+        for (String pair : query.split("&", -1)) {
+            int eq = pair.indexOf('=');
+            String rawName = eq < 0 ? pair : pair.substring(0, eq);
+            out.add(names.contains(decode(rawName)) ? rawName + "=" + REDACTED : pair);
+        }
+        return String.join("&", out);
     }
 
     /** Lenient {@code application/x-www-form-urlencoded} decoding with UTF-8. */
