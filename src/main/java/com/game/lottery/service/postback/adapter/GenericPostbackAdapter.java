@@ -31,7 +31,6 @@ import java.util.regex.Pattern;
 @Component
 public class GenericPostbackAdapter implements PostbackAdapter {
 
-    static final String REDACTED = "***";
     private static final Pattern SHA256_HEX = Pattern.compile("^[0-9a-fA-F]{64}$");
     private static final Pattern CURRENCY = Pattern.compile("^[A-Z]{3}$");
 
@@ -88,16 +87,7 @@ public class GenericPostbackAdapter implements PostbackAdapter {
         if (config.signatureMode() == GenericSignatureMode.TOKEN && config.signatureParam() != null) {
             redact.add(config.signatureParam());
         }
-        if (redact.isEmpty()) {
-            return raw;
-        }
-        List<String> out = new ArrayList<>();
-        for (String pair : raw.split("&", -1)) {
-            int eq = pair.indexOf('=');
-            String rawName = eq < 0 ? pair : pair.substring(0, eq);
-            out.add(redact.contains(QueryParams.decode(rawName)) ? rawName + "=" + REDACTED : pair);
-        }
-        return String.join("&", out);
+        return QueryParams.redact(raw, redact);
     }
 
     @Override

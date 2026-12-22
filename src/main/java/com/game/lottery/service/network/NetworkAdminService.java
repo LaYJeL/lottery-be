@@ -21,6 +21,7 @@ import com.game.lottery.repository.AdvertiserNetworkRepository;
 import com.game.lottery.security.ratelimit.PostbackSourceAllowlist;
 import com.game.lottery.service.audit.AdminAuditService;
 import com.game.lottery.service.postback.IpAllowlist;
+import com.game.lottery.service.postback.adapter.CpxResearchPostbackAdapter;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -201,6 +202,10 @@ public class NetworkAdminService {
             }
             config = null;
         }
+        // CPX signs only the transaction id: without the source check anyone holding one valid pair could set amounts
+        if (adapterType == NetworkAdapterType.CPX_RESEARCH && allowedIps.isEmpty()) {
+            throw new InvalidRequestException("CPX_RESEARCH networks require a non-empty allowedIps list");
+        }
         return new ValidatedSettings(name, secretRef, allowedIps, payoutCurrency, margin, holdDays, maxPayout,
                 postbackMode, config);
     }
@@ -357,10 +362,15 @@ public class NetworkAdminService {
     }
 
     /**
-     * GENERIC only (spec 9.2): {@code {postbackUrl}?{click}={CLICK_ID}&{txn}={TXN_ID}[&...]&{sig}=} followed by the
-     * secret placeholder (TOKEN) or a description of the HMAC (HMAC_SHA256).
+     * CPX_RESEARCH: the URL to paste into the CPX publisher portal. BITLABS: none ({@code null}), its parameters are
+     * set up in the BitLabs dashboard. GENERIC (spec 9.2):
+     * {@code {postbackUrl}?{click}={CLICK_ID}&{txn}={TXN_ID}[&...]&{sig}=} followed by the secret placeholder (TOKEN)
+     * or a description of the HMAC (HMAC_SHA256).
      */
     static String postbackUrlExample(String postbackUrl, AdvertiserNetwork network) {
+        if (network.getAdapterType() == NetworkAdapterType.CPX_RESEARCH) {
+            return postbackUrl + "?" + CpxResearchPostbackAdapter.QUERY_TEMPLATE;
+        }
         GenericPostbackConfig config = network.getPostbackConfig();
         if (network.getAdapterType() != NetworkAdapterType.GENERIC || config == null) {
             return null;

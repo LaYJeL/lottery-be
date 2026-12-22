@@ -11,6 +11,7 @@ import com.game.lottery.exception.FeatureDisabledException;
 import com.game.lottery.exception.InvalidRequestException;
 import com.game.lottery.exception.InvalidVerificationCodeException;
 import com.game.lottery.exception.PhoneAlreadyInUseException;
+import com.game.lottery.exception.PhoneCountryNotSupportedException;
 import com.game.lottery.exception.RateLimitExceededException;
 import com.game.lottery.model.UserProfile;
 import com.game.lottery.model.VerificationCode;
@@ -23,14 +24,16 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
 import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.transaction.support.TransactionSynchronization;
-import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionSystemException;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -49,6 +52,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -76,6 +80,8 @@ class UserVerificationServiceTest {
     private LockTimeouts lockTimeouts;
     @Mock
     private JdbcTemplate jdbcTemplate;
+    @Mock
+    private PlatformTransactionManager transactionManager;
 
     private final UUID userId = UUID.randomUUID();
     private final UserProfile profile = new UserProfile();
@@ -87,7 +93,7 @@ class UserVerificationServiceTest {
     void setUp() {
         service = new UserVerificationService(verificationCodeRepository, userProfileRepository, smsService,
                 userProvisioningService, bindingService, new PhoneVerificationProperties(), gameBalanceConfig,
-                lockTimeouts, jdbcTemplate, Clock.fixed(NOW, ZoneOffset.UTC));
+                lockTimeouts, jdbcTemplate, new TransactionTemplate(transactionManager), Clock.fixed(NOW, ZoneOffset.UTC));
         profile.setPhone(RAW_PHONE);
         when(smsService.isEnabled()).thenReturn(true);
         when(userProfileRepository.findByUserIdForUpdate(userId)).thenReturn(Optional.of(profile));
@@ -118,7 +124,7 @@ class UserVerificationServiceTest {
         assertThat(code.getCode()).matches("\\d{6}");
         assertThat(code.getAttempts()).isZero();
         assertThat(code.getExpiresAt()).isEqualTo(local(NOW).plusMinutes(5));
-        verify(smsService).sendSms(eq(PHONE), anyString());
+        verify(smsService).sendSms(eq(PHONE), anyString(), anyString());
         verify(verificationCodeRepository, never()).deleteAll();
     }
 
@@ -133,25 +139,48 @@ class UserVerificationServiceTest {
                 .isInstanceOf(FeatureDisabledException.class);
         verifyNoInteractions(lockTimeouts, userProfileRepository, verificationCodeRepository, bindingService,
                 jdbcTemplate);
-        verify(smsService, never()).sendSms(anyString(), anyString());
+        verify(smsService, never()).sendSms(anyString(), anyString(), anyString());
     }
 
     @Test
-    void initiatePhoneVerification_shouldSendOnlyAfterCommit_whenTransactionActive() {
-        TransactionSynchronizationManager.initSynchronization();
-        try {
-            service.initiatePhoneVerification(userId);
+    void initiatePhoneVerification_shouldSendOnlyAfterCommit_whenCodeStored() {
+        service.initiatePhoneVerification(userId);
 
-            verify(verificationCodeRepository).save(any(VerificationCode.class));
-            verify(smsService, never()).sendSms(anyString(), anyString());
-            List<TransactionSynchronization> synchronizations = TransactionSynchronizationManager.getSynchronizations();
-            assertThat(synchronizations).hasSize(1);
+        InOrder order = inOrder(verificationCodeRepository, transactionManager, smsService);
+        order.verify(verificationCodeRepository).save(any(VerificationCode.class));
+        order.verify(transactionManager).commit(any());
+        order.verify(smsService).sendSms(eq(PHONE), anyString(), anyString());
+    }
 
-            synchronizations.get(0).afterCommit();
-            verify(smsService).sendSms(eq(PHONE), anyString());
-        } finally {
-            TransactionSynchronizationManager.clearSynchronization();
-        }
+    @Test
+    void initiatePhoneVerification_shouldNotSend_whenCommitFails() {
+        doThrow(new TransactionSystemException("connection lost")).when(transactionManager).commit(any());
+
+        assertThatThrownBy(() -> service.initiatePhoneVerification(userId))
+                .isInstanceOf(TransactionSystemException.class);
+        verify(smsService, never()).sendSms(anyString(), anyString(), anyString());
+    }
+
+    @Test
+    void initiatePhoneVerification_shouldSendStoredCodeInOneSegmentWithCodeIdAsRequestId_whenAllowed() {
+        service.initiatePhoneVerification(userId);
+
+        ArgumentCaptor<VerificationCode> saved = ArgumentCaptor.forClass(VerificationCode.class);
+        verify(verificationCodeRepository).save(saved.capture());
+        ArgumentCaptor<String> text = ArgumentCaptor.forClass(String.class);
+        verify(smsService).sendSms(eq(PHONE), text.capture(), eq(saved.getValue().getId().toString()));
+        assertThat(text.getValue()).contains(saved.getValue().getCode()).doesNotContain("{code}")
+                .hasSizeLessThanOrEqualTo(70);
+    }
+
+    @Test
+    void initiatePhoneVerification_shouldRejectWithoutStoringOrSending_whenCountryNotSupported() {
+        profile.setPhone("+252 61 1234567");
+
+        assertThatThrownBy(() -> service.initiatePhoneVerification(userId))
+                .isInstanceOf(PhoneCountryNotSupportedException.class);
+        verifyNoInteractions(verificationCodeRepository);
+        verify(smsService, never()).sendSms(anyString(), anyString(), anyString());
     }
 
     @Test
@@ -174,7 +203,7 @@ class UserVerificationServiceTest {
         profile.setPhone("12");
 
         assertThatThrownBy(() -> service.initiatePhoneVerification(userId)).isInstanceOf(InvalidRequestException.class);
-        verify(smsService, never()).sendSms(anyString(), anyString());
+        verify(smsService, never()).sendSms(anyString(), anyString(), anyString());
     }
 
     @Test
@@ -184,7 +213,7 @@ class UserVerificationServiceTest {
         assertThatThrownBy(() -> service.initiatePhoneVerification(userId))
                 .isInstanceOf(PhoneAlreadyInUseException.class);
         verify(verificationCodeRepository, never()).save(any());
-        verify(smsService, never()).sendSms(anyString(), anyString());
+        verify(smsService, never()).sendSms(anyString(), anyString(), anyString());
     }
 
     @Test
@@ -196,7 +225,7 @@ class UserVerificationServiceTest {
         assertThatThrownBy(() -> service.initiatePhoneVerification(userId))
                 .isInstanceOfSatisfying(RateLimitExceededException.class,
                         ex -> assertThat(ex.getRetryAfterSeconds()).isEqualTo(600));
-        verify(smsService, never()).sendSms(anyString(), anyString());
+        verify(smsService, never()).sendSms(anyString(), anyString(), anyString());
     }
 
     @Test
@@ -231,7 +260,7 @@ class UserVerificationServiceTest {
 
         service.initiatePhoneVerification(userId);
 
-        verify(smsService).sendSms(eq(PHONE), anyString());
+        verify(smsService).sendSms(eq(PHONE), anyString(), anyString());
     }
 
     @Test

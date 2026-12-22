@@ -15,6 +15,7 @@ import org.springframework.context.annotation.Configuration;
 public class OfferwallProperties {
 
     private Bitlabs bitlabs = new Bitlabs();
+    private CpxResearch cpxResearch = new CpxResearch();
 
     @Getter
     @Setter
@@ -28,5 +29,15 @@ public class OfferwallProperties {
         /** Optional, e.g. {@code surveys,offers}. */
         private String displayMode = "";
         private boolean iframeHashEnabled = false;
+    }
+
+    @Getter
+    @Setter
+    public static class CpxResearch {
+        private boolean enabled = false;
+        private String networkCode = "cpxresearch";
+        private String baseUrl = "https://offers.cpx-research.com/index.php";
+        /** Blank = provider unavailable. The app secure hash is the network's secret ({@code app.networks.secrets}). */
+        private String appId = "";
     }
 }

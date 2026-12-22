@@ -6,7 +6,6 @@ import com.game.lottery.config.PointsProperties;
 import com.game.lottery.enums.ConversionEventKind;
 import com.game.lottery.enums.ConversionEventSource;
 import com.game.lottery.enums.ConversionStatus;
-import com.game.lottery.enums.NetworkAdapterType;
 import com.game.lottery.enums.NetworkPostbackMode;
 import com.game.lottery.enums.PostbackEventKind;
 import com.game.lottery.exception.CurrencyNotConfiguredException;
@@ -152,7 +151,7 @@ public class ConversionService {
         UUID userId;
         Click click = null;
         Offer offer = null;
-        if (network.getAdapterType() == NetworkAdapterType.BITLABS) {
+        if (network.getAdapterType().isOfferwall()) {
             Optional<UUID> resolved = resolveOfferwallUser(network, parsed.userRef());
             if (resolved.isEmpty()) {
                 meterRegistry.counter(UNKNOWN_USER_METRIC).increment();
@@ -363,9 +362,9 @@ public class ConversionService {
 
     private static void warnOnDifferentType(AdvertiserNetwork network, ParsedPostback parsed,
             ConversionEvent existing) {
-        if (network.getAdapterType() == NetworkAdapterType.BITLABS && parsed.kind() == PostbackEventKind.CREDIT
+        if (network.getAdapterType().isOfferwall() && parsed.kind() == PostbackEventKind.CREDIT
                 && !Objects.equals(upper(existing.getRawType()), upper(parsed.rawType()))) {
-            log.warn("bitlabs duplicate tx with different type ref={} existing={} received={}",
+            log.warn("{} duplicate tx with different type ref={} existing={} received={}", network.getCode(),
                     parsed.conversionRef(), existing.getRawType(), parsed.rawType());
         }
     }
@@ -398,14 +397,14 @@ public class ConversionService {
 
     private static void warnOnCurrencyMismatch(AdvertiserNetwork network, ParsedPostback parsed, long points,
             boolean currencyConfigured) {
-        if (network.getAdapterType() != NetworkAdapterType.BITLABS || parsed.networkRewardValue() == null
+        if (!network.getAdapterType().isOfferwall() || parsed.networkRewardValue() == null
                 || !currencyConfigured) {
             return;
         }
         BigDecimal diff = parsed.networkRewardValue().subtract(BigDecimal.valueOf(points)).abs();
         if (diff.compareTo(BigDecimal.valueOf(CURRENCY_MISMATCH_TOLERANCE)) > 0) {
-            log.warn("bitlabs currency mismatch ref={} computedPoints={} val={}", parsed.conversionRef(), points,
-                    parsed.networkRewardValue());
+            log.warn("{} currency mismatch ref={} computedPoints={} shownPoints={}", network.getCode(),
+                    parsed.conversionRef(), points, parsed.networkRewardValue());
         }
     }
 

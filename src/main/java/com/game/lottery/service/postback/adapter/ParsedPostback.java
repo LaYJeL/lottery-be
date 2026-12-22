@@ -12,11 +12,12 @@ import java.util.UUID;
  * @param providerEventKey     {@code "<KIND>:<provider tx>"}; unique per network per distinct provider event
  * @param conversionRef        CREDIT: the new conversion's key; REVERSAL/REINSTATEMENT: key of the original;
  *                             {@code null} for IGNORE / NEEDS_REVIEW
- * @param userRef              BITLABS: offerwall external uid; GENERIC: {@code null}
- * @param clickId              GENERIC: click id ({@code null} if missing or unparsable); BITLABS: {@code null}
+ * @param userRef              offerwall networks: external uid; GENERIC: {@code null}
+ * @param clickId              GENERIC: click id ({@code null} if missing or unparsable); others: {@code null}
  * @param payoutAmount         signed as received, scale 4 ({@code HALF_UP}); {@code null} if absent
  * @param payoutCurrency       {@code null} = the network's payout currency
- * @param networkRewardValue   provider's user-currency value (BITLABS {@code val}), informational
+ * @param networkRewardValue   provider's user-currency value (BITLABS {@code val}, CPX_RESEARCH
+ *                             {@code amount_local}), informational
  * @param recommendedHoldDays  BITLABS {@code delay}, {@code null} if absent
  * @param externalOfferId      provider offer id, if sent
  * @param rawType              provider type/status value, at most 32 characters

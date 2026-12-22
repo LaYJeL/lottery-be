@@ -1,5 +1,6 @@
 package com.game.lottery.integration;
 
+import com.game.lottery.exception.SmsDeliveryException;
 import com.game.lottery.model.UserOnboarding;
 import com.game.lottery.service.SmsService;
 import com.game.lottery.support.IntegrationTestBase;
@@ -34,6 +35,8 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.not;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
@@ -229,6 +232,32 @@ class PhoneVerificationIT extends IntegrationTestBase {
     }
 
     @Test
+    void send_shouldReturn502AndAllowResend_whenProviderRefusesTheSms() throws Exception {
+        UUID user = UUID.randomUUID();
+        setPhone(user, phone);
+        sms.failNext = true;
+
+        send(user)
+                .andExpect(status().isBadGateway())
+                .andExpect(jsonPath("$.error").value("SMS_DELIVERY_FAILED"))
+                .andExpect(jsonPath("$.message").value(not(containsString("refused"))));
+
+        send(user).andExpect(status().isOk());
+        confirm(user, sms.lastCodeFor(phone)).andExpect(status().isOk());
+        assertThat(phoneVerified(user)).isTrue();
+    }
+
+    @Test
+    void send_shouldReturn400_whenPhoneIsNotUkrainian() throws Exception {
+        UUID user = UUID.randomUUID();
+        setPhone(user, "+48501234567");
+
+        send(user)
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("PHONE_COUNTRY_NOT_SUPPORTED"));
+    }
+
+    @Test
     void adminOverride_shouldBindAndReleaseNumberWithAuditTrail_whenAdminDecides() throws Exception {
         UUID user = UUID.randomUUID();
         UUID admin = UUID.randomUUID();
@@ -365,8 +394,15 @@ class PhoneVerificationIT extends IntegrationTestBase {
         private static final Pattern CODE = Pattern.compile("(\\d{6})");
         private final Map<String, String> lastCodes = new ConcurrentHashMap<>();
 
+        /** Set by a test to make the provider refuse the next SMS. */
+        private volatile boolean failNext;
+
         @Override
-        public void sendSms(String phoneNumber, String message) {
+        public void sendSms(String phoneNumber, String message, String requestId) {
+            if (failNext) {
+                failNext = false;
+                throw new SmsDeliveryException("refused by the test provider");
+            }
             Matcher matcher = CODE.matcher(message);
             assertThat(matcher.find()).as("SMS contains a 6-digit code").isTrue();
             lastCodes.put(phoneNumber, matcher.group(1));

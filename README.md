@@ -48,6 +48,9 @@ Secrets are never committed; `application.yml` reads them from environment varia
 5.  If `quay.io` is not reachable, set `KEYCLOAK_IMAGE=keycloak/keycloak:26.4.7` in `.env` (the same image on Docker Hub).
 6.  A scripted local full-stack smoke test (backend, frontend, Keycloak, signed BitLabs postbacks, Playwright) is in
     [`scripts/smoke/README.md`](scripts/smoke/README.md).
+7.  Survey walls (BitLabs, CPX Research) and SMS codes (TurboSMS) are off until their keys are set in `.env`; the
+    go-live steps for CPX Research and TurboSMS are in
+    [`docs/mvp/IMPLEMENTATION_NOTES.md`](docs/mvp/IMPLEMENTATION_NOTES.md), section "Stage 3".
 
 ### Running the Application
 1.  Start the infrastructure (PostgreSQL, Keycloak, etc.):

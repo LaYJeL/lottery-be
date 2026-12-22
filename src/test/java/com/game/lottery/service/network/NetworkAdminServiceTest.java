@@ -274,6 +274,23 @@ class NetworkAdminServiceTest {
     }
 
     @Test
+    void create_shouldReject_whenCpxResearchWithoutAllowedIps() {
+        assertThatThrownBy(() -> service.create(request("cpxtwo", NetworkAdapterType.CPX_RESEARCH, "cpxtwo", List.of(),
+                "USD", new BigDecimal("0.30"), 30, null)))
+                .isInstanceOf(InvalidRequestException.class).hasMessageContaining("allowedIps");
+    }
+
+    @Test
+    void postbackUrlExample_shouldBePortalUrl_whenCpxResearch() {
+        AdvertiserNetwork network = AdvertiserNetwork.builder().adapterType(NetworkAdapterType.CPX_RESEARCH).build();
+
+        assertThat(NetworkAdminService.postbackUrlExample("https://api.example.com/p/cpxresearch", network))
+                .isEqualTo("https://api.example.com/p/cpxresearch?status={status}&trans_id={trans_id}"
+                        + "&user_id={user_id}&amount_local={amount_local}&amount_usd={amount_usd}"
+                        + "&offer_id={offer_ID}&type={type}&hash={secure_hash}");
+    }
+
+    @Test
     void create_shouldReject_whenBitlabsHasPostbackConfig() {
         assertThatThrownBy(() -> service.create(request("bitlabs2", NetworkAdapterType.BITLABS, "bitlabs2",
                 List.of(), "USD", new BigDecimal("0.3"), 30, HMAC_CONFIG))).isInstanceOf(InvalidRequestException.class)

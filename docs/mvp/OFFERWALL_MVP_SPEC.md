@@ -2642,7 +2642,7 @@ Also weekly: postbacks `APPLIED`, redemptions approved (face value), conversions
 
 | # | Question | Default in this spec |
 |---|---|---|
-| Q1 | Real SMS provider for phone verification (UA: which provider, cost per SMS, sender id)? | SMS disabled outside `local` (fail closed); admins verify numbers via the audited override (4.8). Integrate a provider in P1; the OTP flow is already bound to the number and capped. |
+| Q1 | Real SMS provider for phone verification (UA: which provider, cost per SMS, sender id)? | SMS disabled outside `local` (fail closed); admins verify numbers via the audited override (4.8). Integrate a provider in P1; the OTP flow is already bound to the number and capped. **Done 2026-12-22: TurboSMS, see IMPLEMENTATION_NOTES.md, "Stage 3".** |
 | Q2 | BitLabs: exact macro spelling (`[%USER:UID%]` vs `[%UID%]`, `[%OFFER:TASK:STATE%]`, `[%OFFER:DELAY:RECOMMENDED%]` and its unit), iframe `hash` scheme, whether a re-inverting reconciliation's `ref` points to the original tx, and whether every COMPLETE/START_BONUS/SCREENOUT has its own `tx`. | TODOs in 7.3/7.4; iframe hash off; `delay` read as days; duplicates by `tx` logged. |
 | Q3 | Hold period: 30 days for BitLabs (their docs: ~95% of reconciliations within 30 days, but "can technically occur anytime"). | 30 days (+ BitLabs recommended delay), per network, floor 7; residual risk handled by debt, eligibility (account age 45 d, ≥ 50% matured credits), caps (50k/day, 100k/week) and monitoring. Tune with data. |
 | Q4 | Encrypt voucher codes at rest? | Plain text, never logged, masked in admin lists, full view audited. Encryption (app-level AES-GCM with a KMS key) in P1. |

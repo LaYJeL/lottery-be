@@ -114,6 +114,7 @@ app:
     public-base-url: ${APP_PUBLIC_API_BASE_URL:http://localhost:8088}   # scheme+host(+port) EXACTLY as registered at the network
     secrets:
       bitlabs: ${BITLABS_APP_SECRET:}
+      cpxresearch: ${CPX_SECURE_HASH:}
       # further networks: env APP_NETWORKS_SECRETS_<SECRETREF> binds to key <secretref> (lowercase); restart required
     min-allowed-ipv4-prefix: 16   # broader allowedIps ranges (e.g. 0.0.0.0/0) are rejected at save, skipped for 10.3
     min-allowed-ipv6-prefix: 32
@@ -133,6 +134,12 @@ app:
       theme: DARK
       display-mode: ${BITLABS_DISPLAY_MODE:}        # optional, e.g. "surveys,offers"
       iframe-hash-enabled: false                    # TODO(bitlabs): scheme not documented, see 7.4
+
+    cpx-research:
+      enabled: ${CPX_ENABLED:false}
+      network-code: cpxresearch
+      base-url: https://offers.cpx-research.com/index.php
+      app-id: ${CPX_APP_ID:}
 
   clicks:
     ip-hash-pepper: ${APP_CLICKS_IP_HASH_PEPPER:}
@@ -165,8 +172,19 @@ app:
     max-sends-per-hour: 3         # per user AND per phone number (durable, counted in verification_codes)
     max-sends-per-day: 10
     local-trunk-country-code: "380"   # "0XXXXXXXXX" -> "+380XXXXXXXXX" during E.164 normalization
+    allowed-calling-codes: ${APP_PHONE_VERIFICATION_CALLING_CODES:380}   # comma separated; codes go only to these
+    message-template: "LuckyPlay: ваш код {code}. Нікому його не повідомляйте."   # one SMS = 70 Cyrillic characters
     code-retention: P7D
     cleanup-cron: ${APP_PHONE_VERIFICATION_CLEANUP_CRON:0 10 4 * * *}   # VerificationCodeCleanupJob (4.8 step 4)
+
+  sms:
+    provider: ${SMS_PROVIDER:none}   # none: mock in the local profile, switched off elsewhere | turbosms
+    turbosms:
+      base-url: https://api.turbosms.ua
+      token: ${TURBOSMS_TOKEN:}
+      sender: ${TURBOSMS_SENDER:}
+      connect-timeout: 5s
+      read-timeout: 10s
 
   idempotency:
     ttl: PT24H

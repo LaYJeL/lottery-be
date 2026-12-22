@@ -1,6 +1,5 @@
 package com.game.lottery.service.offerwall;
 
-import com.game.lottery.config.OfferwallProperties;
 import com.game.lottery.dto.offerwall.OfferwallProviderDto;
 import com.game.lottery.dto.offerwall.OfferwallUrlResponse;
 import com.game.lottery.enums.NetworkAdapterType;
@@ -13,6 +12,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -36,17 +36,28 @@ class OfferwallServiceTest {
     private OfferwallIdentityService identityService;
     @Mock
     private BitLabsOfferwallUrlBuilder urlBuilder;
+    @Mock
+    private CpxResearchOfferwallUrlBuilder cpxUrlBuilder;
 
-    private final OfferwallProperties properties = new OfferwallProperties();
     private final UUID userId = UUID.randomUUID();
     private AdvertiserNetwork network;
+    private AdvertiserNetwork cpxNetwork;
     private OfferwallService service;
 
     @BeforeEach
     void setUp() {
         network = AdvertiserNetwork.builder().id(UUID.randomUUID()).code("bitlabs").name("BitLabs")
                 .adapterType(NetworkAdapterType.BITLABS).active(true).build();
-        service = new OfferwallService(properties, networkRepository, identityService, urlBuilder);
+        cpxNetwork = AdvertiserNetwork.builder().id(UUID.randomUUID()).code("cpxresearch").name("CPX Research")
+                .adapterType(NetworkAdapterType.CPX_RESEARCH).active(true).build();
+        service = new OfferwallService(networkRepository, identityService, List.of(urlBuilder, cpxUrlBuilder));
+        lenient().when(urlBuilder.provider()).thenReturn("bitlabs");
+        lenient().when(urlBuilder.networkCode()).thenReturn("bitlabs");
+        lenient().when(urlBuilder.adapterType()).thenReturn(NetworkAdapterType.BITLABS);
+        lenient().when(urlBuilder.supports(any())).thenCallRealMethod();
+        lenient().when(cpxUrlBuilder.provider()).thenReturn("cpxresearch");
+        lenient().when(cpxUrlBuilder.networkCode()).thenReturn("cpxresearch");
+        lenient().when(networkRepository.findByCode("cpxresearch")).thenReturn(Optional.of(cpxNetwork));
         lenient().when(networkRepository.findByCode("bitlabs")).thenReturn(Optional.of(network));
     }
 
@@ -55,6 +66,28 @@ class OfferwallServiceTest {
         given(urlBuilder.isConfigured()).willReturn(true);
 
         assertThat(service.providers()).containsExactly(new OfferwallProviderDto("bitlabs", "BitLabs"));
+    }
+
+    @Test
+    void providers_shouldListBothInOrder_whenBothAvailable() {
+        given(urlBuilder.isConfigured()).willReturn(true);
+        given(cpxUrlBuilder.isConfigured()).willReturn(true);
+        given(cpxUrlBuilder.supports(cpxNetwork)).willReturn(true);
+
+        assertThat(service.providers()).containsExactly(new OfferwallProviderDto("bitlabs", "BitLabs"),
+                new OfferwallProviderDto("cpxresearch", "CPX Research"));
+    }
+
+    @Test
+    void url_shouldUseIdentityOfTheRequestedNetwork_whenCpxResearch() {
+        given(cpxUrlBuilder.isConfigured()).willReturn(true);
+        given(cpxUrlBuilder.supports(cpxNetwork)).willReturn(true);
+        given(identityService.getOrCreate(userId, cpxNetwork.getId())).willReturn(EXTERNAL_UID);
+        given(cpxUrlBuilder.build(EXTERNAL_UID, cpxNetwork)).willReturn("https://offers.cpx-research.com/index.php");
+
+        assertThat(service.url(userId, "cpxresearch"))
+                .isEqualTo(new OfferwallUrlResponse("cpxresearch", "https://offers.cpx-research.com/index.php"));
+        verify(urlBuilder, never()).build(any(), any());
     }
 
     @Test

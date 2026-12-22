@@ -60,7 +60,7 @@ class UserFlowIntegrationTest extends IntegrationTestBase {
                 .firstName("Jane")
                 .lastName("Doe")
                 .middleName("Marie")
-                .phoneNumber("+1234567890")
+                .phoneNumber("+380501234567")
                 .country("US")
                 .birthDate(LocalDate.of(1990, 1, 1))
                 .build();
@@ -72,7 +72,7 @@ class UserFlowIntegrationTest extends IntegrationTestBase {
 
         // Verify update
         user = loadUser(userId);
-        assertThat(user.getProfile().getPhone()).isEqualTo("+1234567890");
+        assertThat(user.getProfile().getPhone()).isEqualTo("+380501234567");
         assertThat(user.getProfile().getVerificationLevel()).isEqualTo(VerificationLevel.NEW); // Still NEW because
                                                                                                // phone not verified
 
