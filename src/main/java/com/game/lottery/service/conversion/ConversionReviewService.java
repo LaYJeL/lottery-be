@@ -24,6 +24,7 @@ import com.game.lottery.repository.ConversionRepository.ConversionReference;
 import com.game.lottery.security.CurrentUser;
 import com.game.lottery.service.audit.AdminAuditService;
 import com.game.lottery.service.conversion.ConversionHistoryRecorder.Change;
+import com.game.lottery.service.gamification.RewardBonus;
 import com.game.lottery.service.ledger.ConversionLedgerOps;
 import com.game.lottery.service.ledger.PointsAccountService;
 import com.game.lottery.service.ledger.RewardCalculator;
@@ -111,8 +112,8 @@ public class ConversionReviewService {
     }
 
     /**
-     * {@code UNDER_REVIEW} → recompute the points with the snapshot margin and apply the net of the reference's
-     * events: credited or reversed (no ledger). Credited at cycle 0: L1, original {@code hold_until} kept (8.4).
+     * {@code UNDER_REVIEW} → recompute the points with the snapshot margin and bonus rate and apply the net of the
+     * reference's events: credited or reversed (no ledger). Credited at cycle 0: L1, original {@code hold_until} kept (8.4).
      * Credited at cycle &gt; 0 (a reinstatement held while the network was quarantined): L5 with a fresh hold,
      * {@code hold_until = max(hold_until, now + hold)}, as the L5 row of 6.4 and the resolver path (7.6.2 step 8)
      * prescribe; the cycle-0 hold has usually run out by then.
@@ -144,7 +145,9 @@ public class ConversionReviewService {
             }
         }
 
-        c.setRewardPoints(points);
+        long bonusPoints = RewardBonus.points(points, c.getBonusRate());
+        c.setRewardPoints(points + bonusPoints);
+        c.setBonusPoints(bonusPoints);
         String reason = reason(ConversionReviewAction.CREDIT, note);
         if (net <= 0) {
             c.setStatus(ConversionStatus.REVERSED);

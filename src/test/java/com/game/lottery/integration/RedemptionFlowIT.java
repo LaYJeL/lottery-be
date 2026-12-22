@@ -442,7 +442,9 @@ class RedemptionFlowIT extends PostbackItSupport {
         clock.advance(PAST_ELIGIBILITY);
         releaseDue();
         verifyPhone(userId);
-        assertThat(balance(userId).available()).isEqualTo(credits * POINTS_PER_20_USD);
+        // From the second credit on, the level bonus is on top of the base reward
+        assertThat(balance(userId).available()).isEqualTo(conversionRepository.sumEarnedPoints(userId))
+                .isGreaterThanOrEqualTo(credits * POINTS_PER_20_USD);
         return userId;
     }
 

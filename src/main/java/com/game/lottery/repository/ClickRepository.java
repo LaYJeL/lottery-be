@@ -16,4 +16,6 @@ public interface ClickRepository extends JpaRepository<Click, UUID> {
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select c from Click c where c.clickId = :clickId")
     Optional<Click> findByIdForUpdate(@Param("clickId") UUID clickId);
+
+    boolean existsByUserId(UUID userId);
 }

@@ -9,6 +9,7 @@ import com.game.lottery.enums.ConversionStatus;
 import com.game.lottery.enums.NetworkAdapterType;
 import com.game.lottery.enums.NetworkPostbackMode;
 import com.game.lottery.enums.PostbackEventKind;
+import com.game.lottery.enums.UserLevel;
 import com.game.lottery.exception.CurrencyNotConfiguredException;
 import com.game.lottery.model.AdvertiserNetwork;
 import com.game.lottery.model.Click;
@@ -25,6 +26,8 @@ import com.game.lottery.repository.OfferwallIdentityRepository;
 import com.game.lottery.service.conversion.ConversionService.ApplyResult;
 import com.game.lottery.service.conversion.ConversionStateResolver.Resolution;
 import com.game.lottery.service.conversion.ConversionStateResolver.Result;
+import com.game.lottery.service.gamification.BonusService;
+import com.game.lottery.service.gamification.RewardBonus;
 import com.game.lottery.service.ledger.ConversionLedgerOps;
 import com.game.lottery.service.ledger.PointsAccountService;
 import com.game.lottery.service.ledger.RewardCalculator;
@@ -86,6 +89,8 @@ class ConversionServiceTest {
     @Mock
     private RewardCalculator rewardCalculator;
     @Mock
+    private BonusService bonusService;
+    @Mock
     private PointsAccountService pointsAccountService;
     @Mock
     private ConversionLedgerOps ledgerOps;
@@ -111,8 +116,8 @@ class ConversionServiceTest {
         bitlabs = network(NetworkAdapterType.BITLABS);
         generic = network(NetworkAdapterType.GENERIC);
         service = new ConversionService(lockTimeouts, conversionLocks, conversionRepository, eventRepository,
-                identityRepository, clickRepository, rewardCalculator, pointsAccountService, ledgerOps,
-                new ConversionHistoryRecorder(historyRepository), stateResolver, new ConversionsProperties(),
+                identityRepository, clickRepository, rewardCalculator, bonusService, pointsAccountService,
+                ledgerOps, new ConversionHistoryRecorder(historyRepository), stateResolver, new ConversionsProperties(),
                 new ClicksProperties(), pointsProperties(), meterRegistryProvider);
         lenient().when(eventRepository.findByNetworkIdAndProviderEventKey(any(), anyString()))
                 .thenReturn(Optional.empty());
@@ -137,6 +142,36 @@ class ConversionServiceTest {
         lenient().when(rewardCalculator.rewardPoints(any(), eq("USD"), eq(MARGIN))).thenReturn(700L);
         lenient().when(ledgerOps.postPendingCredit(any(), anyString(), any()))
                 .thenReturn(Optional.of(UUID.randomUUID()));
+        lenient().when(bonusService.bonusFor(any(), any()))
+                .thenReturn(new RewardBonus(UserLevel.BRONZE, 0, BigDecimal.ZERO));
+    }
+
+    @Test
+    void apply_shouldAddBonusToRewardAndStoreItsSource_whenUserHasLevelAndStreak() {
+        given(bonusService.bonusFor(userId, NOW))
+                .willReturn(new RewardBonus(UserLevel.SILVER, 8, new BigDecimal("0.04")));
+
+        service.apply(bitlabs, bitlabsCredit("tx1", "1.0000", null), postbackEventId, NOW);
+
+        Conversion conversion = savedConversion();
+        assertThat(conversion.getRewardPoints()).isEqualTo(728);
+        assertThat(conversion.getBonusPoints()).isEqualTo(28);
+        assertThat(conversion.getBonusRate()).isEqualByComparingTo("0.04");
+        assertThat(conversion.getLevelAtCredit()).isEqualTo(UserLevel.SILVER);
+        assertThat(conversion.getStreakAtCredit()).isEqualTo(8);
+    }
+
+    @Test
+    void apply_shouldStoreBonusForTheReview_whenNetworkQuarantined() {
+        bitlabs.setPostbackMode(NetworkPostbackMode.QUARANTINE);
+        given(bonusService.bonusFor(userId, NOW))
+                .willReturn(new RewardBonus(UserLevel.GOLD, 0, new BigDecimal("0.05")));
+
+        service.apply(bitlabs, bitlabsCredit("tx1", "1.0000", null), postbackEventId, NOW);
+
+        assertThat(savedConversion().getBonusRate()).isEqualByComparingTo("0.05");
+        assertThat(savedConversion().getBonusPoints()).isEqualTo(35);
+        verifyNoInteractions(ledgerOps);
     }
 
     @Test

@@ -57,3 +57,5 @@ databaseChangeLog:
       file: db/changelog/changeset/028-index-conversion-events-received-at.sql
   - include:
       file: db/changelog/changeset/029-map-legacy-competition-status.sql
+  - include:
+      file: db/changelog/changeset/030-create-gamification.sql

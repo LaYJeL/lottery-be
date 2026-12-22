@@ -161,6 +161,21 @@ class ConversionReviewServiceTest {
     }
 
     @Test
+    void review_shouldApplyStoredBonusRateToRecomputedPoints_whenCrediting() {
+        conversion.setBonusRate(new BigDecimal("0.0600"));
+        add(ConversionEventKind.CREDIT, "1.0000");
+        given(ledgerOps.postPendingCredit(conversion, "Offer reward", adminId)).willReturn(Optional.of(txnId));
+
+        AdminConversionDto dto = service.review(conversion.getId(), request(ConversionReviewAction.CREDIT));
+
+        assertThat(conversion.getRewardPoints()).isEqualTo(742);
+        assertThat(conversion.getBonusPoints()).isEqualTo(42);
+        assertThat(dto.rewardPoints()).isEqualTo(742);
+        assertThat(dto.bonusPoints()).isEqualTo(42);
+        assertThat(dto.bonusRate()).isEqualByComparingTo("0.06");
+    }
+
+    @Test
     void review_shouldCreditWithL5_whenCycleAboveZero() {
         conversion.setCycle(1);
         conversion.setReversedAt(NOW.minus(Duration.ofDays(2)));

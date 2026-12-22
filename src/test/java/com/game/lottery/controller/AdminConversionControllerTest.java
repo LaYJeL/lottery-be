@@ -204,7 +204,7 @@ class AdminConversionControllerTest {
 
     private static AdminConversionDto conversion(UUID id, ConversionStatus status) {
         return new AdminConversionDto(id, "bitlabs", UUID.randomUUID(), null, null, "tx-1", null,
-                new BigDecimal("1.0000"), "USD", new BigDecimal("0.3000"), 700, status, 0,
+                new BigDecimal("1.0000"), "USD", new BigDecimal("0.3000"), 700, 0, BigDecimal.ZERO, null, null, status, 0,
                 Instant.parse("2027-01-01T12:00:00Z"), false, "network quarantined", 0,
                 Instant.parse("2026-12-01T12:00:00Z"), null, null, null, 0, 0);
     }

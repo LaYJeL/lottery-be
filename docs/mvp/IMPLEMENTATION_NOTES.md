@@ -749,3 +749,37 @@ postback logic was changed, and no Liquibase changeset was needed.
   competitions only, both off by default); blank names from `PUT /users/me` refilled from the token.
 * 2026-12-05 — Status: full backend suite 803 tests, 0 failures (3 new). Frontend unchanged by the review:
   `npx vitest run` 171 passed, `npx tsc -b`, `npx eslint .` and `npm run build` clean.
+
+## Stage 2: levels, daily streak, first steps (2026-12-22)
+
+New code in `service/gamification/` (`BonusPolicy`, `BonusService`, `StreakService`, `GamificationOverviewService`), next
+to the legacy reputation classes, which are unchanged. No draw, winner, random or ledger logic was changed; the ledger
+still posts exactly `conversions.reward_points`.
+
+* 2026-12-22 — Rules, all in `app.gamification` (`application.yml`): levels by points earned: Bronze from 0 (no bonus),
+  Silver from 5,000 (+3%), Gold from 25,000 (+5%). Check-in streak: from 7 days in a row +1%, from 30 days +2%. The two
+  add up and are capped by `max-bonus-rate` (10%). The numbers are a starting proposal, not a requirement of the spec.
+* 2026-12-22 — Who pays: the platform margin. With the lowest margin the config allows (20%) and the cap (10%) the user
+  gets at most 88% of the payout. The application refuses to start when `(1 - min-margin) * (1 + max-bonus-rate) >= 1`.
+* 2026-12-22 — "Points earned" is the sum of `reward_points` of `PENDING` and `APPROVED` conversions. A reversal lowers it
+  and with it the level; spending points does not. The legacy `account_level` (reputation) is not used: reputation comes
+  from self-reported tasks and log-ins, so a bonus paid in points could be farmed.
+* 2026-12-22 — A check-in pays nothing by itself, for the same reason. It only raises the bonus on rewards that a partner
+  has paid for.
+* 2026-12-22 — The bonus is fixed when the conversion is created, from the level before that conversion. `bonus_rate`,
+  `bonus_points`, `level_at_credit` and `streak_at_credit` are stored on the conversion (changeset 030). An admin CREDIT
+  of an `UNDER_REVIEW` conversion applies the stored rate, and a reversal takes the whole `reward_points` back, bonus
+  included. The spec's caps count the payout and the number of conversions, so the bonus does not affect them.
+* 2026-12-22 — `POST /api/v1/gamification/check-in` takes no `X-Idempotency-Key`: it moves no points, and one atomic upsert
+  (`INSERT … ON CONFLICT … WHERE last_check_in_on < today`) makes it idempotent per day, also for concurrent requests.
+* 2026-12-22 — A check-in day ends at midnight in one zone for everyone, `APP_GAMIFICATION_ZONE` (default
+  `Europe/Kyiv`). CLAUDE.md 3.13 asks for the user's zone, but the user's zone is not stored anywhere, and a zone sent by the
+  client could be changed to check in twice.
+* 2026-12-22 — Kill switch: `APP_GAMIFICATION_BONUSES_ENABLED=false` stops the bonus on new conversions. Levels and
+  streaks stay visible, stored bonuses stay valid.
+* 2026-12-22 — `scripts/smoke/smoke.cjs` reads the expected bonus from `GET /gamification/me`, because the second credit of
+  the scenario is already paid at the Silver rate. It also checks in once from the dashboard.
+* 2026-12-22 — Status: full backend suite 856 tests in 98 classes (53 new). One failed on the first run:
+  `RedemptionFlowIT.create_shouldReturn403CapExceeded_whenDailyCapWouldBeExceeded` expected balances without the level bonus.
+  Its expectation was adjusted and the class passed (14 of 14); the full suite was not repeated. Full-stack smoke scenario: 85
+  of 85 checks (81 before, 4 new). Frontend: 190 tests, `npx tsc -b`, `npx eslint .` and `npm run build` clean.

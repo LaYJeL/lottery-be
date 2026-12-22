@@ -132,7 +132,7 @@ class PointsControllerTest {
     @Test
     void conversions_shouldReturnConversionsOfCurrentUser_whenAuthenticated() throws Exception {
         UUID id = UUID.randomUUID();
-        ConversionDto dto = new ConversionDto(id, "bitlabs", "BitLabs", null, 700, ConversionStatus.PENDING, true,
+        ConversionDto dto = new ConversionDto(id, "bitlabs", "BitLabs", null, 700, 20, ConversionStatus.PENDING, true,
                 Instant.parse("2027-01-01T12:00:00Z"), Instant.parse("2026-12-01T12:00:00Z"), null, null);
         given(conversionQueryService.getUserConversions(eq(userId), any(Pageable.class)))
                 .willReturn(new PageImpl<>(List.of(dto)));
@@ -144,6 +144,7 @@ class PointsControllerTest {
                 .andExpect(jsonPath("$.content[0].networkName").value("BitLabs"))
                 .andExpect(jsonPath("$.content[0].offerTitle").doesNotExist())
                 .andExpect(jsonPath("$.content[0].rewardPoints").value(700))
+                .andExpect(jsonPath("$.content[0].bonusPoints").value(20))
                 .andExpect(jsonPath("$.content[0].status").value("PENDING"))
                 .andExpect(jsonPath("$.content[0].underReview").value(true))
                 .andExpect(jsonPath("$.content[0].holdUntil").value("2027-01-01T12:00:00Z"))

@@ -24,6 +24,8 @@ import com.game.lottery.repository.ConversionRepository;
 import com.game.lottery.repository.OfferwallIdentityRepository;
 import com.game.lottery.service.conversion.ConversionHistoryRecorder.Change;
 import com.game.lottery.service.conversion.ConversionStateResolver.Resolution;
+import com.game.lottery.service.gamification.BonusService;
+import com.game.lottery.service.gamification.RewardBonus;
 import com.game.lottery.service.ledger.ConversionLedgerOps;
 import com.game.lottery.service.ledger.PointsAccountService;
 import com.game.lottery.service.ledger.RewardCalculator;
@@ -80,6 +82,7 @@ public class ConversionService {
     private final OfferwallIdentityRepository identityRepository;
     private final ClickRepository clickRepository;
     private final RewardCalculator rewardCalculator;
+    private final BonusService bonusService;
     private final PointsAccountService pointsAccountService;
     private final ConversionLedgerOps ledgerOps;
     private final ConversionHistoryRecorder historyRecorder;
@@ -96,7 +99,7 @@ public class ConversionService {
     public ConversionService(LockTimeouts lockTimeouts, ConversionLocks conversionLocks,
             ConversionRepository conversionRepository, ConversionEventRepository eventRepository,
             OfferwallIdentityRepository identityRepository, ClickRepository clickRepository,
-            RewardCalculator rewardCalculator, PointsAccountService pointsAccountService,
+            RewardCalculator rewardCalculator, BonusService bonusService, PointsAccountService pointsAccountService,
             ConversionLedgerOps ledgerOps, ConversionHistoryRecorder historyRecorder,
             ConversionStateResolver stateResolver, ConversionsProperties conversionsProperties,
             ClicksProperties clicksProperties, PointsProperties pointsProperties,
@@ -108,6 +111,7 @@ public class ConversionService {
         this.identityRepository = identityRepository;
         this.clickRepository = clickRepository;
         this.rewardCalculator = rewardCalculator;
+        this.bonusService = bonusService;
         this.pointsAccountService = pointsAccountService;
         this.ledgerOps = ledgerOps;
         this.historyRecorder = historyRecorder;
@@ -228,6 +232,8 @@ public class ConversionService {
             reviewReason = REASON_USER_CAP;
         }
         warnOnCurrencyMismatch(network, parsed, points, currencyConfigured);
+        RewardBonus bonus = bonusService.bonusFor(userId, now);
+        long bonusPoints = bonus.pointsOn(points);
 
         int holdDays = HoldPeriods.holdDays(network.getHoldDays(), parsed.recommendedHoldDays(),
                 conversionsProperties.getMaxHoldDays());
@@ -254,7 +260,11 @@ public class ConversionService {
                 .payoutAmount(payout)
                 .payoutCurrency(currency)
                 .marginApplied(network.getPlatformMargin())
-                .rewardPoints(points)
+                .rewardPoints(points + bonusPoints)
+                .bonusRate(bonus.rate())
+                .bonusPoints(bonusPoints)
+                .levelAtCredit(bonus.level())
+                .streakAtCredit(bonus.streakDays())
                 .holdUntil(now.plus(Duration.ofDays(holdDays)))
                 .build();
 
@@ -309,8 +319,9 @@ public class ConversionService {
         UUID txnId = ledgerOps.postPendingCredit(conversion, CREDIT_DESCRIPTION, null).orElse(null);
         historyRecorder.record(conversion, new Change(null, mismatch ? ConversionStateResolver.REASON_MISMATCH
                 : REASON_CREDITED, creditEvent.getId(), txnId, null), now);
-        log.info("Conversion credited conversionId={} userId={} points={} holdUntil={}", conversion.getId(), userId,
-                points, conversion.getHoldUntil());
+        log.info("Conversion credited conversionId={} userId={} points={} bonusPoints={} level={} streak={}"
+                + " holdUntil={}", conversion.getId(), userId, conversion.getRewardPoints(), bonusPoints,
+                bonus.level(), bonus.streakDays(), conversion.getHoldUntil());
         return applied(conversion);
     }
 
