@@ -9,22 +9,22 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.http.MediaType;
-import org.springframework.http.client.JdkClientHttpRequestFactory;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
-import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 
-import java.net.http.HttpClient;
+import java.io.IOException;
 import java.util.List;
 
 /**
  * Sends SMS through TurboSMS (https://turbosms.ua/en/api.html, {@code message/send}). The API answers HTTP 200 also for
  * failures; a message is accepted when its recipient entry has a {@code message_id}.
  * <p>
- * A request that got no answer is repeated once. {@code sequence_id} makes that safe: TurboSMS does not execute the
- * same id twice within 30 days and returns the first result instead. Never logs the text or an unmasked phone number.
+ * A request that got no complete answer is repeated once. {@code sequence_id} makes that safe: TurboSMS does not
+ * execute the same id twice within 30 days and returns the first result instead. Never logs the text or an unmasked
+ * phone number.
  */
 @Slf4j
 @Service
@@ -43,8 +43,9 @@ public class TurboSmsService implements SmsService {
             throw new IllegalStateException(SmsProperties.PROVIDER + "=turbosms requires app.sms.turbosms.token "
                     + "(TURBOSMS_TOKEN) and app.sms.turbosms.sender (TURBOSMS_SENDER)");
         }
-        JdkClientHttpRequestFactory requestFactory = new JdkClientHttpRequestFactory(
-                HttpClient.newBuilder().connectTimeout(config.getConnectTimeout()).build());
+        // Not the JDK HttpClient factory: its read timeout ends with the response headers, so a stalled body hangs
+        SimpleClientHttpRequestFactory requestFactory = new SimpleClientHttpRequestFactory();
+        requestFactory.setConnectTimeout(config.getConnectTimeout());
         requestFactory.setReadTimeout(config.getReadTimeout());
         this.restClient = RestClient.builder()
                 .requestFactory(requestFactory)
@@ -76,14 +77,16 @@ public class TurboSmsService implements SmsService {
         for (int attempt = 1; ; attempt++) {
             try {
                 return send(request);
-            } catch (ResourceAccessException ex) {
-                if (attempt >= MAX_ATTEMPTS) {
-                    throw new SmsDeliveryException("TurboSMS is not reachable", ex);
-                }
-                log.warn("No answer from TurboSMS, repeating the request phone={} requestId={}",
-                        PhoneNumbers.mask(phoneNumber), request.sequenceId());
             } catch (RestClientException ex) {
-                throw new SmsDeliveryException("Unreadable answer from TurboSMS", ex);
+                // An I/O error at any point (connect, headers, body); a complete but unreadable answer has another cause
+                if (!(ex.getCause() instanceof IOException)) {
+                    throw new SmsDeliveryException("Unreadable answer from TurboSMS", ex);
+                }
+                if (attempt >= MAX_ATTEMPTS) {
+                    throw new SmsDeliveryException("TurboSMS is not reachable or stopped answering", ex);
+                }
+                log.warn("No complete answer from TurboSMS, repeating the request phone={} requestId={}",
+                        PhoneNumbers.mask(phoneNumber), request.sequenceId());
             }
         }
     }

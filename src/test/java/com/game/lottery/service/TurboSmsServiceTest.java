@@ -8,6 +8,7 @@ import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 import java.io.IOException;
 import java.net.InetAddress;
@@ -37,6 +38,7 @@ class TurboSmsServiceTest {
     private volatile int status = 200;
     private volatile String answer = ACCEPTED;
     private volatile int unansweredRequests;
+    private volatile boolean stallInBody;
     private HttpServer server;
     private TurboSmsService service;
 
@@ -52,6 +54,12 @@ class TurboSmsServiceTest {
             }
             byte[] bytes = answer.getBytes(StandardCharsets.UTF_8);
             exchange.getResponseHeaders().add("Content-Type", "application/json");
+            if (stallInBody) {
+                exchange.sendResponseHeaders(status, bytes.length);
+                exchange.getResponseBody().write(bytes, 0, bytes.length / 2);
+                exchange.getResponseBody().flush();
+                return; // the rest never comes
+            }
             exchange.sendResponseHeaders(status, bytes.length);
             exchange.getResponseBody().write(bytes);
             exchange.close();
@@ -120,6 +128,15 @@ class TurboSmsServiceTest {
         unansweredRequests = Integer.MAX_VALUE;
 
         assertFailure("not reachable");
+        assertThat(bodies).hasSize(2);
+    }
+
+    @Test
+    @Timeout(value = 10, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    void sendSms_shouldFail_whenAnswerStopsInTheMiddle() {
+        stallInBody = true;
+
+        assertFailure("stopped answering");
         assertThat(bodies).hasSize(2);
     }
 

@@ -111,6 +111,7 @@ public class UserVerificationService {
                 verificationCodeRepository.findCreatedAtByPhoneSince(phone, VerificationType.PHONE_VERIFY,
                         localNow.minus(DAY)),
                 localNow, userId);
+        enforceTotalSendCap(localNow, userId);
 
         verificationCodeRepository.consumeOpenCodes(userId, VerificationType.PHONE_VERIFY, now);
         VerificationCode code = VerificationCode.builder()
@@ -188,6 +189,20 @@ public class UserVerificationService {
             log.warn("Phone verification send cap reached userId={} retryAfterSeconds={}", userId, retryAfter);
             throw new RateLimitExceededException(retryAfter);
         }
+    }
+
+    private void enforceTotalSendCap(LocalDateTime localNow, UUID userId) {
+        LocalDateTime since = localNow.minus(DAY);
+        if (verificationCodeRepository.countByTypeAndCreatedAtAfter(VerificationType.PHONE_VERIFY, since)
+                < properties.getMaxTotalSendsPerDay()) {
+            return;
+        }
+        long retryAfter = verificationCodeRepository
+                .findFirstByTypeAndCreatedAtAfterOrderByCreatedAtAsc(VerificationType.PHONE_VERIFY, since)
+                .map(oldest -> secondsUntil(oldest.getCreatedAt().plus(DAY), localNow)).orElse(1L);
+        log.error("Daily SMS limit of the whole application reached, codes are not sent userId={} limit={} "
+                + "retryAfterSeconds={}", userId, properties.getMaxTotalSendsPerDay(), retryAfter);
+        throw new RateLimitExceededException(retryAfter);
     }
 
     /**

@@ -240,6 +240,24 @@ class UserVerificationServiceTest {
     }
 
     @Test
+    void initiatePhoneVerification_shouldReturn429WithoutStoringOrSending_whenTotalDailyCapReached() {
+        LocalDateTime now = LocalDateTime.ofInstant(NOW, ZoneId.systemDefault());
+        when(verificationCodeRepository.countByTypeAndCreatedAtAfter(VerificationType.PHONE_VERIFY, now.minusDays(1)))
+                .thenReturn(499L, 500L);
+        when(verificationCodeRepository.findFirstByTypeAndCreatedAtAfterOrderByCreatedAtAsc(
+                VerificationType.PHONE_VERIFY, now.minusDays(1)))
+                .thenReturn(Optional.of(VerificationCode.builder().createdAt(now.minusHours(23)).build()));
+
+        service.initiatePhoneVerification(userId);
+        assertThatThrownBy(() -> service.initiatePhoneVerification(userId))
+                .isInstanceOfSatisfying(RateLimitExceededException.class,
+                        ex -> assertThat(ex.getRetryAfterSeconds()).isEqualTo(3600));
+
+        verify(verificationCodeRepository).save(any(VerificationCode.class));
+        verify(smsService).sendSms(anyString(), anyString(), anyString());
+    }
+
+    @Test
     void initiatePhoneVerification_shouldReturn429_whenDailyCapReached() {
         LocalDateTime now = local(NOW);
         List<LocalDateTime> sends = new ArrayList<>(

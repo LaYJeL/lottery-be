@@ -37,6 +37,19 @@ class CpxResearchPostbackIT extends PostbackItSupport {
     @BeforeEach
     void loadNetwork() {
         cpx = networkRepository.findByCode("cpxresearch").orElseThrow();
+        setMode("ACTIVE"); // seeded in QUARANTINE until the postback format is checked in the CPX portal
+    }
+
+    @Test
+    void completed_shouldWaitForAdminWithoutPoints_whenNetworkIsQuarantined() throws Exception {
+        setMode("QUARANTINE");
+        UUID userId = newUser();
+        String transId = uniqueTx();
+
+        callback(completed(transId, cpxUserId(userId), "1.00")).andExpect(status().isOk());
+
+        assertThat(conversion(cpx.getId(), transId).getStatus()).isEqualTo(ConversionStatus.UNDER_REVIEW);
+        assertThat(balance(userId).pending()).isZero();
     }
 
     @Test
@@ -127,6 +140,11 @@ class CpxResearchPostbackIT extends PostbackItSupport {
                 .andExpect(status().isOk());
 
         assertThat(singlePostbackRow("trans_id=" + transId).get("processing_status")).isEqualTo("UNKNOWN_USER");
+    }
+
+    private void setMode(String mode) {
+        jdbcTemplate.update("UPDATE lottery.advertiser_networks SET postback_mode = ? WHERE code = 'cpxresearch'",
+                mode);
     }
 
     private String cpxUserId(UUID userId) {

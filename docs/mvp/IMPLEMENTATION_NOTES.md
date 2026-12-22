@@ -809,14 +809,17 @@ BitLabs postbacks go through; new are only the adapter (`CpxResearchPostbackAdap
 
 Go-live steps:
 
-1. Create the app in the CPX publisher portal and set `CPX_APP_ID`, `CPX_SECURE_HASH` and `CPX_ENABLED=true`.
+1. Create the app in the CPX publisher portal and set `CPX_APP_ID` and `CPX_SECURE_HASH`. Leave `CPX_ENABLED=false`:
+   postbacks are already accepted, but no user sees the survey wall yet.
 2. Paste the "Postback URL template" from Admin → Networks → CPX Research into the portal's postback settings. Compare
    there: the placeholder names, the two status values, the hash formula and the source IPs with the allowlist (seeded:
    188.40.3.73, 157.90.97.92, 2a01:4f8:d0a:30ff::2).
 3. Set the portal's currency factor to 700 points per 1 USD. That is what the 30% margin credits before the level bonus
    (1 USD = 1,000 points); with another factor the survey wall promises a different reward than the user gets.
-4. Set the network to QUARANTINE, send the portal's test postback and check the row in `lottery.postback_events`, then set it
-   to ACTIVE.
+4. Send the portal's test postback and check the row in `lottery.postback_events`.
+5. Set `CPX_ENABLED=true` and complete one survey. The network is seeded in QUARANTINE, so the credit waits in the
+   admin's review queue; compare its points with what the survey wall showed.
+6. Set the network to ACTIVE.
 
 ### SMS codes
 
@@ -828,11 +831,14 @@ Go-live steps:
 * 2026-12-22 — The code is stored and committed first and the SMS is sent after that, outside the transaction (CLAUDE.md
   3.16). A failed send answers 502 `SMS_DELIVERY_FAILED` and still counts towards the send caps. 502 and not 503, because
   the frontend shows the maintenance page for 503.
-* 2026-12-22 — One retry, only when no answer arrived. It carries the same `sequence_id` (the id of the code), which
+* 2026-12-22 — One retry, only when no complete answer arrived. It carries the same `sequence_id` (the id of the code), which
   TurboSMS deduplicates for 30 days, so the user is not sent, and we do not pay for, a second SMS.
 * 2026-12-22 — Codes go only to `+380` numbers (400 `PHONE_COUNTRY_NOT_SUPPORTED`), so that bots cannot run up a bill
   for expensive foreign SMS. More countries: `APP_PHONE_VERIFICATION_CALLING_CODES=380,48`. The admin override still
   works for every number.
+* 2026-12-22 — All users together get at most 500 codes in 24 hours (`APP_PHONE_VERIFICATION_MAX_TOTAL_SENDS_PER_DAY`), then
+  429 and an ERROR in the log. The caps per user and per number do not stop somebody who registers many accounts. At
+  1.26 UAH per SMS the bill stays under about 630 UAH a day.
 * 2026-12-22 — The text has 55 characters. One SMS holds 70 when the text is Cyrillic; a longer one costs twice as much.
 
 Go-live steps: register at TurboSMS, get a sender name approved, top up the balance, create an API token, set `SMS_PROVIDER`,
@@ -843,3 +849,14 @@ Status 2026-12-22: full backend suite 913 tests (57 new). Two failed on the firs
 used a British and an American phone number, which the new country rule refuses. The numbers were changed to Ukrainian ones
 and both classes passed; the full suite was not repeated. Full-stack smoke scenario 85 of 85 with both providers and
 TurboSMS switched on. CPX Research and TurboSMS themselves were replaced by local stubs.
+
+Code review 2026-12-22, all four findings fixed before the merge:
+
+* A calling-code list such as `380,` or `+380` switched the country rule off or refused everybody; now the application does
+  not start with it.
+* There was no limit on SMS for all users together (see above).
+* The CPX network was seeded ACTIVE although its postback format is unverified; now QUARANTINE.
+* An answer from TurboSMS that stopped in the middle blocked the request thread for good: the read timeout of Spring's
+  `JdkClientHttpRequestFactory` covers only the response headers. `SimpleClientHttpRequestFactory` applies it to the body too.
+
+After these fixes the full backend suite passed: 922 of 922.
