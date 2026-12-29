@@ -174,7 +174,7 @@ app:
     max-total-sends-per-day: ${APP_PHONE_VERIFICATION_MAX_TOTAL_SENDS_PER_DAY:500}   # all users together: caps the SMS bill
     local-trunk-country-code: "380"   # "0XXXXXXXXX" -> "+380XXXXXXXXX" during E.164 normalization
     allowed-calling-codes: ${APP_PHONE_VERIFICATION_CALLING_CODES:380}   # comma separated; codes go only to these
-    message-template: "LuckyPlay: ваш код {code}. Нікому його не повідомляйте."   # one SMS = 70 Cyrillic characters
+    message-template: "Bonusota: ваш код {code}. Нікому його не повідомляйте."   # one SMS = 70 Cyrillic characters
     code-retention: P7D
     cleanup-cron: ${APP_PHONE_VERIFICATION_CLEANUP_CRON:0 10 4 * * *}   # VerificationCodeCleanupJob (4.8 step 4)
 

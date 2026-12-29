@@ -41,7 +41,7 @@ public class PhoneVerificationProperties {
     /** Text of the SMS. One segment holds 70 characters when the text has Cyrillic letters, 160 otherwise. */
     @NotBlank
     @Pattern(regexp = ".*\\{code}.*", message = "must contain {code}")
-    private String messageTemplate = "LuckyPlay: ваш код {code}. Нікому його не повідомляйте.";
+    private String messageTemplate = "Bonusota: ваш код {code}. Нікому його не повідомляйте.";
     /** Rows older than this are purged by the daily cleanup job. */
     private Duration codeRetention = Duration.ofDays(7);
     /** Cron of {@code VerificationCodeCleanupJob}; {@code -} disables it. */

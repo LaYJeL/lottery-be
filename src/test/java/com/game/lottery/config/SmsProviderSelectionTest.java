@@ -36,7 +36,7 @@ class SmsProviderSelectionTest {
     @Test
     void smsService_shouldBeTurboSms_whenSelectedInAnyProfile() {
         ApplicationContextRunner turbo = runner.withPropertyValues("app.sms.provider=turbosms",
-                "app.sms.turbosms.token=t", "app.sms.turbosms.sender=LuckyPlay");
+                "app.sms.turbosms.token=t", "app.sms.turbosms.sender=Bonusota");
         turbo.run(context -> assertThat(context).hasSingleBean(SmsService.class)
                 .hasSingleBean(TurboSmsService.class));
         turbo.withPropertyValues("spring.profiles.active=local").run(context -> assertThat(context)
