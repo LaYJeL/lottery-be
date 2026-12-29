@@ -26,7 +26,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class TurboSmsServiceTest {
 
     private static final String PHONE = "+380501234567";
-    private static final String TEXT = "LuckyPlay: ваш код 123456.";
+    private static final String TEXT = "Bonusota: ваш код 123456.";
     private static final String REQUEST_ID = "7d6a3b1e-0f0c-4a35-9d0e-5b5a3c1f2e11";
     private static final String ACCEPTED = """
             {"response_code":0,"response_status":"OK","response_result":[{"phone":"380501234567","response_code":0,
@@ -65,7 +65,7 @@ class TurboSmsServiceTest {
             exchange.close();
         });
         server.start();
-        service = new TurboSmsService(properties("token-1", "LuckyPlay"));
+        service = new TurboSmsService(properties("token-1", "Bonusota"));
     }
 
     @AfterEach
@@ -80,7 +80,7 @@ class TurboSmsServiceTest {
         assertThat(authorizations).containsExactly("Bearer token-1");
         JsonNode body = bodies.get(0);
         assertThat(body.path("recipients").get(0).asText()).isEqualTo("380501234567");
-        assertThat(body.path("sms").path("sender").asText()).isEqualTo("LuckyPlay");
+        assertThat(body.path("sms").path("sender").asText()).isEqualTo("Bonusota");
         assertThat(body.path("sms").path("text").asText()).isEqualTo(TEXT);
         assertThat(body.path("sequence_id").asText()).isEqualTo(REQUEST_ID);
     }
@@ -142,7 +142,7 @@ class TurboSmsServiceTest {
 
     @Test
     void constructor_shouldFail_whenTokenOrSenderMissing() {
-        assertThatThrownBy(() -> new TurboSmsService(properties(" ", "LuckyPlay")))
+        assertThatThrownBy(() -> new TurboSmsService(properties(" ", "Bonusota")))
                 .isInstanceOf(IllegalStateException.class).hasMessageContaining("TURBOSMS_TOKEN");
         assertThatThrownBy(() -> new TurboSmsService(properties("token-1", "")))
                 .isInstanceOf(IllegalStateException.class).hasMessageContaining("TURBOSMS_SENDER");

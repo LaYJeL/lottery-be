@@ -860,3 +860,17 @@ Code review 2026-12-22, all four findings fixed before the merge:
   `JdkClientHttpRequestFactory` covers only the response headers. `SimpleClientHttpRequestFactory` applies it to the body too.
 
 After these fixes the full backend suite passed: 922 of 922.
+
+## Product name: Bonusota (2026-12-29)
+
+* 2026-12-29 — The owner chose **Bonusota** instead of LuckyPlay (spec Q8 asked whether that name reads as gambling; there is
+  also a slots app called Lucky Play Casino). Changed: page title, header, welcome page, SMS text, the login service's display
+  name, mail sender name and mail texts.
+* 2026-12-29 — The registration page promised "start winning today" and spoke about competitions and withdrawals. Both are
+  switched off, so it now speaks about points, gift cards and the phone number that a redemption needs.
+* Not changed, because users do not see them: repository, package, database, realm and theme names, the old mock-ups in
+  `design/`, and the text of the spec. `no-reply@lottery.com` in the realm template is a local placeholder; set a real
+  address when the domain is bought.
+* A Keycloak that already has the `lottery` realm does not import the template again. Set the name there by hand: Realm
+  settings → General → Display name, and Realm settings → Email → From display name.
+* The TurboSMS sender name has to be registered as `Bonusota` (8 of the 11 allowed characters).

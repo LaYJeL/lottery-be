@@ -1,6 +1,7 @@
 {
   "id": "9ac058c2-089b-4f14-9378-1b1e781bf36c",
   "realm": "lottery",
+  "displayName": "Bonusota",
   "notBefore": 0,
   "defaultSignatureAlgorithm": "RS256",
   "revokeRefreshToken": false,
@@ -1672,14 +1673,14 @@
     "strictTransportSecurity": "max-age=31536000; includeSubDomains"
   },
   "smtpServer": {
-    "replyToDisplayName": "Lottery Support",
+    "replyToDisplayName": "Bonusota Support",
     "starttls": "false",
     "auth": "false",
     "port": "1025",
     "host": "mailhog",
     "replyTo": "no-reply@lottery.com",
     "from": "no-reply@lottery.com",
-    "fromDisplayName": "Lottery",
+    "fromDisplayName": "Bonusota",
     "ssl": "false"
   },
   "loginTheme": "lottery-theme",
